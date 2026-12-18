@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import os
 import re
 import sys
 import threading
@@ -31,10 +32,10 @@ def _load_av():
         return av
 
     root = Path(__file__).resolve().parent
-    candidates = [
-        root / "vendor/runtime/av/__init__.py",
-        root.parent / "arm_client/.venv/lib/python3.12/site-packages/av/__init__.py",
-    ]
+    runtime = Path(os.environ.get("XW5800_PANEL_RUNTIME") or root / "vendor/runtime").expanduser()
+    configured = os.environ.get("XW5800_PANEL_AV")
+    candidates = [Path(configured).expanduser()] if configured else [runtime / "av/__init__.py"]
+    candidates.append(root / "vendor/runtime/av/__init__.py")
     path = next((item for item in candidates if item.is_file()), None)
     if sys.version_info[:2] != (3, 12) or path is None:
         raise ImportError("PyAV is unavailable for this Python")

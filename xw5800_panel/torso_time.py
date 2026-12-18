@@ -7,7 +7,10 @@ from pathlib import Path
 import sys
 import time
 
-ROOT = Path("/home/robot/.local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer")
+ROOT = Path(
+    os.environ.get("XW5800_PANEL_TORSO_CLOCK_ROOT")
+    or Path.home() / ".local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer"
+).expanduser()
 FILES = {
     "cli-port/torso_clock.py": "3880b340c3aa7e68ac3b4bf4c2c2466bb3c9e6908dca13052519f2f4169f76b8",
     "root/examples/xw5800_bridge/torso.py": "f3a09a657982d76bdc8627d9b408b16771f11efffed30725603a3273b8de23bb",

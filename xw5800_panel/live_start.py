@@ -10,10 +10,8 @@ from live_backend import verify_math
 
 ROOT = Path(__file__).resolve().parent
 ROS = Path("/opt/ros/jazzy")
-WS = ROOT / "vendor/motion_client/ws/install"
-if not WS.is_dir():
-    WS = Path("/home/robot/xw5800-prep/motion_client/ws/install")
-RUNTIME = ROOT / "vendor/runtime"
+WS = Path(os.environ.get("XW5800_PANEL_MOTION_WS") or ROOT / "vendor/motion_client/ws/install").expanduser()
+RUNTIME = Path(os.environ.get("XW5800_PANEL_RUNTIME") or ROOT / "vendor/runtime").expanduser()
 SITE = "lib/python3.12/site-packages"
 
 

@@ -26,12 +26,8 @@ from live_curves import (
 from step_geometry import BASE_FRAME, G3, PAIR, _inverse, _mul, _unit
 
 ROOT = Path(__file__).resolve().parent
-BRIDGE = ROOT / "vendor/xw5800_bridge"
-if not BRIDGE.is_dir():
-    BRIDGE = Path("/home/robot/Discover_Forge/openpi-drawer/examples/xw5800_bridge")
-WRIST = ROOT / "vendor/wrist_distance_map.npz"
-if not WRIST.is_file():
-    WRIST = Path(__file__).resolve().parents[1] / "arm_client/wrist_distance_map.npz"
+BRIDGE = Path(os.environ.get("XW5800_PANEL_BRIDGE") or ROOT / "vendor/xw5800_bridge").expanduser()
+WRIST = Path(os.environ.get("XW5800_PANEL_WRIST_MAP") or ROOT / "vendor/wrist_distance_map.npz").expanduser()
 ARM_NAMES = tuple(f"arm_left_link{i}_joint" for i in range(1, 8))
 PINNED = {
     "hand_model.py": "4919226998dd0841372c2e7082e2c0c88d3e45445912d6aa1146ec45e83b15db",

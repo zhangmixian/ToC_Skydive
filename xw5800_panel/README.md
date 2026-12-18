@@ -1,76 +1,149 @@
 # XW5800 机械臂控制台
 
-有两个独立入口，都不提供底盘控制。首次做鼠标点击实验请用模拟入口。
+这是一个本机单步控制面板，有两个独立入口，都不提供底盘控制：
 
-| 入口 | 默认本机地址 | 可以做什么 |
+| 入口 | 默认地址 | 用途 |
 |---|---|---|
-| `./serve` | http://127.0.0.1:8765/ | 离线模拟左臂和左手 G3。可用鼠标模型点击测试。 |
-| `./serve-live` | http://127.0.0.1:8766/ | 默认只读，接收相机和姿态反馈。左臂及手部单步另有准入条件，现场验收前锁定。 |
+| `./serve` | <http://127.0.0.1:8765/> | 离线模拟左臂与左手 G3，不需要 ROS 或机器人 |
+| `./serve-live` | <http://127.0.0.1:8766/> | 实机只读预览 / 单步控制，需要工位网络和 ROS 2 |
 
-仅检查本机文件时运行 `./serve-live --check`，不会启动 ROS 或网页。真实反馈需要能直达工位网段的 Wi-Fi 或有线连接以及可用的 ROS 2 数据通道。通过 SSH 跳转登录 Orin 不能为这个面板转发 DDS。没有反馈时显示缺失值，页面不会切换到模拟。网页停止只锁定面板，不能停止其他程序或代替实机急停。
-
-实际反馈订阅、网络要求和限制见 [LIVE.md](LIVE.md) 及 [相机说明](CAMERAS.md)，现场验收要求见 [FIELD.md](FIELD.md) 与 [PROTOCOL.md](PROTOCOL.md)。
-
-## 本仓库包含的运行资产
-
-仓库携带面板源码、页面、离线测试、文档和只读数学定义 `vendor/xw5800_bridge/`。以下工位运行资产不提交，放在运行主机上并通过环境变量指定：
-
-- `XW5800_PANEL_WRIST_MAP`：工位 `wrist_distance_map.npz`
-- `XW5800_PANEL_MOTION_WS`：MotionControl `ws/install`
-- `XW5800_PANEL_RUNTIME`：PyAV/Pillow/NumPy 运行时目录
-- `XW5800_PANEL_AV`：PyAV `av/__init__.py`
-- `XW5800_PANEL_IFACES`：可选的网卡白名单覆盖
-- 系统还需要 ROS 2 Jazzy 的 `rclpy` 与 `foxglove_msgs`
-
-## 启动
+## 1. 运行模拟页面
 
 ```bash
 cd xw5800_panel
-./serve        # 离线模拟
-./serve-live   # 实机只读预览
+chmod +x serve serve-live
+./serve
 ```
 
-打开终端打印的本机地址，保持终端运行。若端口已被占用，在命令末尾加 `--port 0`，打开终端打印的地址。退出时在终端按 Ctrl+C。直接双击 HTML 文件无法操作。
+只需要 Python 3.10+ 和浏览器，不需要安装第三方包。终端保持运行，浏览器打开终端打印的地址；按 Ctrl+C 退出。直接双击 HTML 文件无法操作。
 
-## bench 调试模式
+## 2. 运行实机面板
 
-现场允许并确保物理急停在场时：
+### 2.1 系统要求
+
+- Linux（开发环境为 Ubuntu 24.04，系统 Python 3.12）
+- `/opt/ros/jazzy`：ROS 2 Jazzy，包含 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs` 和 Fast DDS
+- 工位专网连接：本机必须有且仅有一个接口拥有 `192.168.25.0/24` 地址，到 `192.168.25.10` 为直连路由。默认网卡白名单是 `enp131s0` 和 `wlp132s0f0`；网卡名不同时设置 `XW5800_PANEL_IFACES`（逗号分隔）。面板拒绝经网关、SSH 转发或隧道的连接。
+- 以下工位资产不随仓库提供，必须本机提供并指定路径：
+
+| 环境变量 | 指向 | 说明 |
+|---|---|---|
+| `XW5800_PANEL_WRIST_MAP` | `wrist_distance_map.npz` | 工位左臂腕距表；默认找 `vendor/wrist_distance_map.npz` |
+| `XW5800_PANEL_MOTION_WS` | `motion_client/ws/install` | MotionControl 定义的 ROS 安装目录；默认找 `vendor/motion_client/ws/install` |
+| `XW5800_PANEL_RUNTIME` | 含 `av`、`PIL`、`numpy` 的 Python 3.12 依赖目录 | **不会自动下载**；默认找 `vendor/runtime` |
+| `XW5800_PANEL_AV` | `.../av/__init__.py` | 可选；当 PyAV 不在 `XW5800_PANEL_RUNTIME` 下时单独指定 |
+| `XW5800_PANEL_TORSO_CLOCK_ROOT` | `openpi-drawer` 发布目录 | 腰膝校时依赖；默认 `~/.local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer` |
+| `XW5800_PANEL_BRIDGE` | `xw5800_bridge` 数学源码目录 | 可选；仓库已带 `vendor/xw5800_bridge`，一般不用设置 |
+
+仓库只携带面板源码、页面、离线测试、文档和 `vendor/xw5800_bridge/` 只读数学文件；`wrist_distance_map.npz`、MotionControl 安装、PyAV/Pillow/NumPy、现场标定 `station-calibration.json` 和 `evidence/` 验收记录都不提交。
+
+### 2.2 配置环境变量并离线检查
+
+```bash
+cd xw5800_panel
+
+export XW5800_PANEL_WRIST_MAP=/path/to/wrist_distance_map.npz
+export XW5800_PANEL_MOTION_WS=/path/to/motion_client/ws/install
+export XW5800_PANEL_RUNTIME=/path/to/runtime
+export XW5800_PANEL_AV=/path/to/runtime/av/__init__.py
+export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
+
+./serve-live --check
+```
+
+检查通过会打印“本机静态检查通过…未初始化 ROS。”它只检查依赖文件、数学摘要、网络模块和标定缺项，不连接机器人，也不探测现场。若缺少资产，会明确报缺失路径；面板不会回退到模拟画面。
+
+### 2.3 实机只读预览
+
+确认工位网络和现场安全后运行：
+
+```bash
+./serve-live
+```
+
+浏览器打开 <http://127.0.0.1:8766/>。先确认页面处于只读/锁定状态，再核对头部相机、左腕相机和反馈数值。面板通过 `timestamp` 和本机时钟检查数据新鲜度；缺失或过期时显示原因，不自动改道或切换模拟。
+
+### 2.4 bench 调试控制（需物理急停在场）
 
 ```bash
 ./serve-live --allow-steps --bench
 ```
 
-bench 模式跳过现场验收、姿态和左手时基检查，仅开放左臂；保留关节限位、FK/IK、停止保护、工位直达网络校验和 Motion/Control 空闲检查。打开页面后自动获得本页控制，无需终端授权；窗口失焦、页面关闭或手动停用会自动撤销。
+`--bench` 必须和 `--allow-steps` 同时使用。它跳过现场验收、姿态和左手时基检查，仅开放左臂和左手 G3；保留工位直达网络检查、唯一服务、Motion/Control 空闲与交还、关节限位、FK/IK、腕距、停止保护和连续静止检查。
+
+打开页面后会自动取得当前页控制权，无需在终端输入授权码。多个页面同时打开时，同一时间只允许一个控制页；如果旧页面还占着控制，新页面顶部按钮显示为 **“接管本页”**，点击后当前前台页面接管，旧页面在下一次心跳失去控制。
 
 bench 页面行为：
 
-- 页面为面板侧异常锁定提供 **“清除异常”** 按钮：服务端先核实 Motion/Control 已空闲并保持、机械臂连续静止，再清除本地 `fault` 并重新核验；条件不满足时拒绝并保留锁定。
-- 普通单步失败（例如 Motion 拒绝、超时或控制权被抢）会尽量停稳并释放当前操作，保持页面可用，停在当前位置等待下一条命令；只有停止/交还未确认或用户停止/取消的 `fault` 才锁定页面。
-- bench 左臂单步若被 Motion 以 `duration_infeasible`（0.8 秒短于限速所需时间）拒绝且尚未运动，会自动读取消息里的最短可行时长并加余量重试（最多两次），避免 0.8 秒边缘失败。
-- bench 下如果另一个页面正在占用控制，新页面顶部的“启用控制”会变为 **“接管本页”**，点击后由当前前台页面接管 bench 控制，旧页面在下次心跳失去控制。
+- **“清除异常”**：只在停止/交还未确认导致 `fault` 锁定时显示。点击后服务端核实 Motion/Control 已空闲且机械臂连续静止，再清除本页异常锁并重新核验；不满足条件会拒绝并继续锁定。
+- **普通单步失败**（规划拒绝、Motion 拒绝、超时、控制权变化等非 `fault` 异常）不会撤销页面控制或锁死页面：停在当前位置并刷新准入，底部显示“动作未完成，已停在当前位置，可继续下一条”，可继续下一条命令。
+- **Motion `duration_infeasible`**：左臂 `cartesian_goal` 首次仍请求 800 ms；若 Motion 表示路径按限速需要更久且尚未运动，会解析消息里的最短可行时间并加余量重试，最多重试两次。
+- **用户停止 / 取消**或停止/交还未确认会进入锁定。页面“停止本页”只针对本页在途动作，不是硬件急停。
 
-bench 的 G3 使用 Motion status 的左手 `grip_hand` 开闭配置，经 `motion/hand_jog` 绝对四槽目标执行并确认到位后停止交还；面板“复位”按钮使用面板内保存的 reset 位置。bench 不等同于正式四槽限位与现场验收。
+bench 面板的三指手使用 Motion status 的左手 `grip_hand` 开闭配置，经 `motion/hand_jog` 绝对四槽目标执行并在到位/停稳后交还；“复位”按钮使用面板内保存的 reset 位置。bench 不等同于正式四槽限位与现场验收。
 
-## 鼠标 AI 操作要点
+### 2.5 正式单步模式
 
-- 只操作前台浏览器窗口；失焦或切换标签页会自动停用本页。
-- 每次只做一次普通左键单击，点击后等待并读取底部“最近操作”回执，不要连点或长按。
-- 顶部显示“其他页面正在使用”时点“接管本页”；显示异常锁定时点“清除异常”并等待重新“已使能”。
-- 页面左上是头部相机与左腕相机，右上是步进和左臂移动/转动按钮，右手区是三指手与单指按钮，底部是回执与停止按钮。
+正式单步需要 `station-calibration.json`、独立验收记录和 `evidence/arm` / `evidence/hand` 的签核原件，流程见 [FIELD.md](FIELD.md) 与 [PROTOCOL.md](PROTOCOL.md)。满足条件后启动：
+
+```bash
+./serve-live --allow-steps
+```
+
+页面初始仍锁定；读取页面会话前 8 位，在本机交互终端输入 `enable 八位前缀`，回到同一页面后获得短期授权。失焦、停用、画面/反馈过期、心跳超时等都会撤销授权，不会排队、回放或自动复位。
+
+### 2.6 从 Mac 等另一台电脑打开页面
+
+页面只监听 Linux 本机回环地址，Mac 只需要浏览器和 SSH 端口转发，不需要在 Mac 上运行面板：
+
+```bash
+ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
+```
+
+保持 SSH 会话运行，在 Mac 浏览器打开 <http://127.0.0.1:8766/>。Linux 必须保持在前台页面；浏览器失焦、切换标签页、关闭页面或阻止休眠都会停用控制。
+
+## 3. 页面怎么操作
+
+- 顶部左侧是状态：**已使能**、只读、不可用或锁定原因；右侧是 **启用控制 / 停用本页 / 接管本页**。
+- 左上是 **头部相机** 与 **左腕相机** 双画面，左上角有文字标注；点击非主画面可交换主次画面。
+- 中间是末端位姿数值与实时曲线（实机页面包含实时曲线面板）。
+- 右上“步进”选择步长：精调 5 mm/1°/2%，细调 10 mm/2°/5%，粗调 30 mm/5°/10%，快速 50 mm/10°/20%。
+- 右侧控制区：左臂移动、绕基座轴转动、三指手张开/握合/复位，以及拇指、食指末端、食指根部、中指的单指增减。
+- 底部红色“停止本页”立即请求停止并锁定当前页；底部“最近操作”显示每次动作的回执和序号。
 - 页面只控制左臂和左手 G3；腰膝只读，不提供底盘控制。
 
-详细键位、状态含义和浏览器回归说明见 [checks/ui.md](checks/ui.md)。
+### 给鼠标/截图 AI 的操作约束
 
-## 离线验证
+1. 只操作前台浏览器窗口，每次只做一次普通左键单击，不要拖动、长按或双击。
+2. 点击前确认页面是“已使能”且按钮没有变灰；灰色按钮表示未使能、忙、方向未开放或缺少反馈。
+3. 点击后等待 0.5–1.5 秒，读取底部“最近操作”和序号，再决定下一步，不要连续重复点击。
+4. 看到“其他页面正在使用”时点顶部“接管本页”；看到异常锁定和“清除异常”时点“清除异常”并等待恢复“已使能”。
+5. 看到“动作未完成，已停在当前位置，可继续下一条”表示普通单步失败，机器人已停住，不要把它当成页面锁死。
+6. 除非需要立即停止动作，不要点击“停止本页”，它会进入停止/交还确认并可能锁定页面。
+
+更完整的键位和状态表见 [checks/ui.md](checks/ui.md)。
+
+## 4. 离线验证
 
 ```bash
 cd xw5800_panel
 python3 -IBS checks/wiring_backend_test.py
 python3 -IBS checks/live_backend_test.py
 python3 -IBS checks/backend_test.py
+python3 -IBS checks/arm_time_test.py
+python3 -IBS checks/stamp_diagnostics_test.py
+python3 -IBS checks/field_review_test.py
 node checks/ui_test.mjs
 node checks/live_ui_test.mjs
 node checks/live_ui_test.mjs --http
 ```
 
-运行实机相关测试时按 [LIVE.md](LIVE.md) 导出上述环境变量。测试不会连接真实机器人或发送 ROS 控制命令。
+实机相关测试需要按上文导出工位资产环境变量；测试只使用离线替身，不会连接真实机器人或发送 ROS 控制命令。需要额外环境的部分见 [LIVE.md](LIVE.md)。
+
+## 5. 常见问题
+
+- **`工位无专网直达路径` / `Gateway 超时`**：Linux 没接到工位 `192.168.25.0/24`，检查工位网线是否插在 `enp131s0`，用 `ip -br -4 addr show enp131s0` 和 `ip route get 192.168.25.10` 确认是直连 `dev enp131s0`，不能经默认网关。
+- **`PyAV is unavailable` / 缺少 Pillow/NumPy**：把对应 Python 3.12 运行时目录设为 `XW5800_PANEL_RUNTIME`，或用 `XW5800_PANEL_AV` 指定 `av/__init__.py`。
+- **缺少腕距表或 MotionControl 定义**：设置 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS`；仓库不包含这些工位资产。
+- **页面显示“其他页面正在使用”**：另一个标签页/浏览器还占用控制，在当前前台页面点“接管本页”。
+- **页面显示异常锁定**：查看底部原因；bench 模式且显示“清除异常”时可点击，正式模式需按 `FIELD.md` 完成验收和授权。
