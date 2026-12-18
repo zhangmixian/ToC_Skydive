@@ -21,13 +21,11 @@ chmod +x serve serve-live
 
 ### 2. 正式模式（实机）
 
-实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）以及下面这些**未随仓库提交的实机运行资产**。从已有实机环境复制或使用本机已有目录，然后导出环境变量：
+实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）。仓库已包含左臂腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口安装 `vendor/motion_client/ws/install`，无需额外路径；PyAV/Pillow/NumPy 运行时和腰膝校时目录不随仓库提供，按需用环境变量指定：
 
 ```bash
 cd ToC_Skydive/xw5800_panel
 
-export XW5800_PANEL_WRIST_MAP=/path/to/wrist_distance_map.npz
-export XW5800_PANEL_MOTION_WS=/path/to/motion_client/ws/install
 export XW5800_PANEL_RUNTIME=/path/to/runtime          # PyAV / Pillow / NumPy
 export XW5800_PANEL_AV=/path/to/runtime/av/__init__.py
 export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
@@ -51,10 +49,8 @@ ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
 
 ### 3. 缺失资产和网络要求
 
-仓库只携带源码、页面、测试、文档以及 `vendor/xw5800_bridge/` 只读数学定义，不包含：
+仓库携带源码、页面、测试、文档、`vendor/xw5800_bridge/` 只读数学定义、`vendor/wrist_distance_map.npz` 腕距表和 `vendor/motion_client/ws/install` 客户端接口（后两者自动使用，也可用 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS` 覆盖）。不包含：
 
-- 腕距图 `wrist_distance_map.npz`：用 `XW5800_PANEL_WRIST_MAP` 指定；
-- MotionControl 编译安装目录 `motion_client/ws/install`：用 `XW5800_PANEL_MOTION_WS` 指定；
 - PyAV / Pillow / NumPy 运行时：用 `XW5800_PANEL_RUNTIME` / `XW5800_PANEL_AV` 指定；
 - 腰膝校时用的 `openpi-drawer` 发布目录：通过 `XW5800_PANEL_TORSO_CLOCK_ROOT` 指定，或放到面板目录 `vendor/openpi-drawer/`；
 - 现场标定、审核记录和测试证据：按 `xw5800_panel/FIELD.md`、`xw5800_panel/PROTOCOL.md` 在现场生成/保留；

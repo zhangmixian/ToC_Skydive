@@ -1,0 +1,4 @@
+# 查询 HMS 故障码的名称、含义和处理建议（hms_core 提供，服务名 /hms/fault_lookup）
+uint64[] codes                # 完整故障码（0xDDDDMMMMIIFFLL，含等级）
+---
+HmsFaultInfo[] faults         # 与 codes 一一对应、同序

@@ -4,8 +4,6 @@ __pycache__/
 station-calibration.json
 evidence/
 vendor/runtime/
-vendor/motion_client/
-vendor/wrist_distance_map.npz
 vendor/openpi-drawer/
 checks/*.png
 checks/*.log

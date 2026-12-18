@@ -1,0 +1,14 @@
+source;share/discover/hook/cmake_prefix_path.ps1
+source;share/discover/hook/cmake_prefix_path.dsv
+source;share/discover/hook/cmake_prefix_path.sh
+source;share/discover/hook/ld_library_path_lib.ps1
+source;share/discover/hook/ld_library_path_lib.dsv
+source;share/discover/hook/ld_library_path_lib.sh
+source;share/discover/hook/pythonpath.ps1
+source;share/discover/hook/pythonpath.dsv
+source;share/discover/hook/pythonpath.sh
+source;share/discover/local_setup.bash
+source;share/discover/local_setup.dsv
+source;share/discover/local_setup.ps1
+source;share/discover/local_setup.sh
+source;share/discover/local_setup.zsh

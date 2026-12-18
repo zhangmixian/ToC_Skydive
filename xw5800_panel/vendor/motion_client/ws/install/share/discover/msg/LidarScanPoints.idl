@@ -1,0 +1,52 @@
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from discover/msg/LidarScanPoints.msg
+// generated code does not contain a copyright notice
+
+#include "std_msgs/msg/Header.idl"
+
+module discover {
+  module msg {
+    @verbatim (language="comment", text=
+      "一整圈雷达点云，逐点携带真实角度和采样时间，不做栅格化。" "\n"
+      "" "\n"
+      "数组等长，按采样时间顺序排列：time_offset_us 单调递增；angles 为 ROS 约定" "\n"
+      "（逆时针为正，0 = 雷达 x 轴），顺时针雷达使 angles 递减并在 0/2π 处回绕。")
+    struct LidarScanPoints {
+      @verbatim (language="comment", text=
+        "stamp 为本圈第一个点的采样时间")
+      std_msgs::msg::Header header;
+
+      @verbatim (language="comment", text=
+        "MCU 圈序号，与 LIDAR_SCAN_SEGMENT.rev_seq 一致")
+      uint32 rev_seq;
+
+      @verbatim (language="comment", text=
+        "各数组长度，便于校验")
+      uint32 point_count;
+
+      @verbatim (language="comment", text=
+        "本圈周期")
+      @unit (value="s")
+      float scan_time;
+
+      @verbatim (language="comment", text=
+        "距离，无效点为 +inf")
+      @unit (value="m")
+      sequence<float> ranges;
+
+      @verbatim (language="comment", text=
+        "逐点角度，范围 [0, 2π)")
+      @unit (value="rad")
+      sequence<float> angles;
+
+      @verbatim (language="comment", text=
+        "相对 header.stamp 的采样时间偏移，单调递增")
+      @unit (value="us")
+      sequence<uint32> time_offset_us;
+
+      @verbatim (language="comment", text=
+        "原始强度 0..255")
+      sequence<uint8> intensities;
+    };
+  };
+};

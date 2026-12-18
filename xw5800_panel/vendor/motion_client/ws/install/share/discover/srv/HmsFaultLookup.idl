@@ -1,0 +1,22 @@
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from discover/srv/HmsFaultLookup.srv
+// generated code does not contain a copyright notice
+
+#include "discover/msg/HmsFaultInfo.idl"
+
+module discover {
+  module srv {
+    @verbatim (language="comment", text=
+      "查询 HMS 故障码的名称、含义和处理建议（hms_core 提供，服务名 /hms/fault_lookup）")
+    struct HmsFaultLookup_Request {
+      @verbatim (language="comment", text=
+        "完整故障码（0xDDDDMMMMIIFFLL，含等级）")
+      sequence<uint64> codes;
+    };
+    struct HmsFaultLookup_Response {
+      @verbatim (language="comment", text=
+        "与 codes 一一对应、同序")
+      sequence<discover::msg::HmsFaultInfo> faults;
+    };
+  };
+};

@@ -1,0 +1,49 @@
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from discover/msg/HmsFaultInfo.msg
+// generated code does not contain a copyright notice
+
+
+module discover {
+  module msg {
+    module HmsFaultInfo_Constants {
+      @verbatim (language="comment", text=
+        "查到，以下名称和文案有效")
+      const uint8 STATUS_OK = 0;
+      @verbatim (language="comment", text=
+        "码合法，但目录里没有")
+      const uint8 STATUS_UNKNOWN = 1;
+      @verbatim (language="comment", text=
+        "码非法（保留位非零，或某段为 0）")
+      const uint8 STATUS_INVALID_CODE = 2;
+    };
+    @verbatim (language="comment", text=
+      "一个 HMS 故障码的查询结果（hms_core 的 /hms/fault_lookup 服务返回）" "\n"
+      "完整码格式 0xDDDDMMMMIIFFLL：domain(16) module(16) object(8) fault(8) level(8)")
+    struct HmsFaultInfo {
+      @verbatim (language="comment", text=
+        "调用方遇到不认识的 status 取值，一律按\"没查到\"处理；以后可往后追加新状态" "\n"
+        "原样回传请求中的码")
+      uint64 code;
+
+      uint8 status;
+
+      @verbatim (language="comment", text=
+        "以下仅 status == STATUS_OK 时有效，否则为空串")
+      string domain_name;
+
+      string module_name;
+
+      string object_name;
+
+      string fault_name;
+
+      @verbatim (language="comment", text=
+        "英文，取自 hms-catalog")
+      string meaning;
+
+      @verbatim (language="comment", text=
+        "英文，取自 hms-catalog")
+      string action;
+    };
+  };
+};

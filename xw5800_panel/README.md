@@ -26,18 +26,18 @@ chmod +x serve serve-live
 - Linux（开发环境为 Ubuntu 24.04，系统 Python 3.12）
 - `/opt/ros/jazzy`：ROS 2 Jazzy，包含 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs` 和 Fast DDS
 - 实机专网连接：本机必须有且仅有一个物理网卡拥有 `192.168.25.0/24` 地址，到 `192.168.25.10` 为直连路由。面板自动识别满足条件的唯一物理网卡，不依赖固定网卡名；如需限定只允许某张网卡，可设置 `XW5800_PANEL_IFACES`（逗号分隔）。面板拒绝经网关、SSH 转发、隧道或虚拟网卡的连接。
-- 以下实机运行资产不随仓库提供，必须本机提供并指定路径：
+- 仓库已自带腕距表和 MotionControl 客户端接口；以下运行资产不随仓库提供，必须本机提供并指定路径：
 
 | 环境变量 | 指向 | 说明 |
 |---|---|---|
-| `XW5800_PANEL_WRIST_MAP` | `wrist_distance_map.npz` | 左臂腕距表；默认找 `vendor/wrist_distance_map.npz` |
-| `XW5800_PANEL_MOTION_WS` | `motion_client/ws/install` | MotionControl 定义的 ROS 安装目录；默认找 `vendor/motion_client/ws/install` |
+| `XW5800_PANEL_WRIST_MAP` | `wrist_distance_map.npz` | 可选覆盖；仓库已带 `vendor/wrist_distance_map.npz` |
+| `XW5800_PANEL_MOTION_WS` | `motion_client/ws/install` | 可选覆盖；仓库已带 `vendor/motion_client/ws/install` |
 | `XW5800_PANEL_RUNTIME` | 含 `av`、`PIL`、`numpy` 的 Python 3.12 依赖目录 | **不会自动下载**；默认找 `vendor/runtime` |
 | `XW5800_PANEL_AV` | `.../av/__init__.py` | 可选；当 PyAV 不在 `XW5800_PANEL_RUNTIME` 下时单独指定 |
 | `XW5800_PANEL_TORSO_CLOCK_ROOT` | `openpi-drawer` 发布目录 | 腰膝校时依赖；可通过环境变量指定或放到 `vendor/openpi-drawer/` |
 | `XW5800_PANEL_BRIDGE` | `xw5800_bridge` 数学源码目录 | 可选；仓库已带 `vendor/xw5800_bridge`，一般不用设置 |
 
-仓库只携带面板源码、页面、离线测试、文档和 `vendor/xw5800_bridge/` 只读数学文件；`wrist_distance_map.npz`、MotionControl 安装、PyAV/Pillow/NumPy、现场标定 `station-calibration.json` 和 `evidence/` 验收记录都不提交。
+仓库携带面板源码、页面、离线测试、文档、`vendor/xw5800_bridge/` 只读数学文件、左臂腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口 `vendor/motion_client/ws/install`；这些无需设置环境变量，默认直接使用。PyAV/Pillow/NumPy 运行时、腰膝校时 `openpi-drawer`、现场标定 `station-calibration.json` 和 `evidence/` 验收记录不提交。
 
 ### 2.2 不同笔记本先采集本机信息
 
@@ -57,8 +57,6 @@ python3 probe_env.py --json > env-$(hostname).json
 ```bash
 cd xw5800_panel
 
-export XW5800_PANEL_WRIST_MAP=/path/to/wrist_distance_map.npz
-export XW5800_PANEL_MOTION_WS=/path/to/motion_client/ws/install
 export XW5800_PANEL_RUNTIME=/path/to/runtime
 export XW5800_PANEL_AV=/path/to/runtime/av/__init__.py
 export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
@@ -147,6 +145,6 @@ node checks/live_ui_test.mjs --http
 
 - **`实机无专网直达路径` / `Gateway 超时`**：Linux 没接到实机 `192.168.25.0/24`，先运行 `python3 probe_env.py` 查看网卡和路由；确认网线已插好、对应物理网卡有 `192.168.25.x/24` 地址，且 `ip route get 192.168.25.10` 直接显示该网卡（不能有 `gateway`/`via`）。若机器有多张网卡需要限定，设置 `XW5800_PANEL_IFACES=本机网卡名`。
 - **`PyAV is unavailable` / 缺少 Pillow/NumPy**：把对应 Python 3.12 运行时目录设为 `XW5800_PANEL_RUNTIME`，或用 `XW5800_PANEL_AV` 指定 `av/__init__.py`。
-- **缺少腕距表或 MotionControl 定义**：设置 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS`；仓库不包含这些实机运行资产。
+- **腕距表或 MotionControl 接口**：仓库已自带，一般无需设置；如需替换路径，再用 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS` 覆盖。
 - **页面显示“其他页面正在使用”**：另一个页面持有终端授权，等待授权到期或由本机终端 `lock`，关闭其他页面后在当前页面重新操作。
 - **页面显示异常锁定**：查看底部原因；正式模式按 `FIELD.md` 核对后重新启动并授权。

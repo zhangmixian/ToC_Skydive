@@ -1,0 +1,29 @@
+// generated from rosidl_adapter/resource/srv.idl.em
+// with input from discover/srv/MotionControl.srv
+// generated code does not contain a copyright notice
+
+
+module discover {
+  module srv {
+    @verbatim (language="comment", text=
+      "Motion / Control 新栈服务（motion/*、control/trajectory）的通用 JSON 服务：每个服务名一个服务端")
+    struct MotionControl_Request {
+      @verbatim (language="comment", text=
+        "写服务的请求 ID（也是 operation_id）；查询可为空；也可放在 arguments_json 里")
+      string request_id;
+
+      @verbatim (language="comment", text=
+        "参数 JSON 对象；空串等同 {}")
+      string arguments_json;
+    };
+    struct MotionControl_Response {
+      @verbatim (language="comment", text=
+        "业务状态 200/202/400/404/409/503 等，不代表传输成败；409 业务拒绝也是正常送达的回复")
+      int32 status_code;
+
+      @verbatim (language="comment", text=
+        "结果 JSON 对象（与旧 DeviceControl value 中的 JSON 相同；失败时含 error、message）")
+      string result_json;
+    };
+  };
+};

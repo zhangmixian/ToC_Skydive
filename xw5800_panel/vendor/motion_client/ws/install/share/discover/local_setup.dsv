@@ -1,0 +1,4 @@
+source;share/discover/environment/ament_prefix_path.sh
+source;share/discover/environment/library_path.sh
+source;share/discover/environment/path.sh
+source;share/discover/environment/pythonpath.sh
