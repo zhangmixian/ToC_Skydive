@@ -347,23 +347,6 @@ class Suite(unittest.TestCase):
             started.set()
             run(s, 0.01)
 
-        self.input = threading.Event()
-        self.done = threading.Event()
-
-        def lines():
-            while self.input.wait(4):
-                self.input.clear()
-                if self.done.is_set():
-                    return
-                yield self.line
-
-        class Terminal(io.StringIO):
-            def isatty(self):
-                return True
-
-            def __iter__(self):
-                return lines()
-
         approval = None if relaxed else ls.Approval(
             "test", "test", "model", "test-hand", (-0.2, -0.3), (0.001, 0.001), ((0, 1.4),) * 4, "fixture"
         )
@@ -376,7 +359,6 @@ class Suite(unittest.TestCase):
             patch.object(ls, "Gateway", lambda *args, **kwargs: FakeGateway(self.robot)),
             patch.object(live_server.LiveHTTPServer, "serve_forever", mark),
             patch.object(sys, "argv", ["serve-live", "--port", "0", "--allow-steps"]),
-            patch.object(sys, "stdin", Terminal()),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -385,8 +367,6 @@ class Suite(unittest.TestCase):
         self.assertTrue(started.wait(2))
 
         def close():
-            self.done.set()
-            self.input.set()
             self.s.shutdown()
             t.join(2)
             self.assertFalse(t.is_alive())
@@ -398,14 +378,9 @@ class Suite(unittest.TestCase):
     def arm(self):
         state = self.launch()
         self.assertTrue(state["ready"], state)
-        self.assertFalse(state["enabled"])
-        self.assertEqual(self.post("enable", state["seq"])[0], 403)
-        self.assertFalse(self.post("disable", state["seq"])[1]["enabled"])
-        self.line = "enable " + self.key[:8]
-        self.input.set()
-        time.sleep(0.04)
-        self.assertEqual(self.s.pending, self.key)
-        state = self.call()[1]
+        if not state["enabled"]:
+            self.assertEqual(self.post("enable", state["seq"])[0], 200)
+            state = self.call()[1]
         self.assertTrue(state["enabled"], state)
         return state["seq"]
 
@@ -690,11 +665,6 @@ class Suite(unittest.TestCase):
         self.robot.pose_source = "base_link"
         state = self.launch(cal=(None, None, ls.BLOCKERS), relaxed=True)
         self.assertTrue(state["ready"], state)
-        self.assertFalse(state["enabled"])
-        self.line = "enable " + self.key[:8]
-        self.input.set()
-        time.sleep(0.04)
-        state = self.call()[1]
         self.assertTrue(state["enabled"], state)
         self.assertIn("x+", state["available"])
         self.assertIn("thumb+", state["available"])

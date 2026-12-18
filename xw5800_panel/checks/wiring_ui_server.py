@@ -91,11 +91,7 @@ def main():
         try:
             for line in sys.stdin:
                 cmd = line.strip()
-                if cmd == "grant":
-                    with server.lock:
-                        assert len(server.pages) == 1
-                        server.enable(next(iter(server.pages))[:8])
-                elif cmd == "delay":
+                if cmd == "delay":
                     fixture.delayed = True
                 elif cmd != "history":
                     raise ValueError("Unknown fixture instruction")

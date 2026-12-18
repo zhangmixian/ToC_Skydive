@@ -40,16 +40,19 @@ export XW5800_PANEL_AV=/path/to/runtime/av/__init__.py
 # 仅严格正式模式需要；默认放宽模式不用设置
 # export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 
+# 首次使用先做环境检测，缺什么会逐项报出
+python3 check_env.py
+
 ./serve-live --check
 ```
 
-`--check` 通过后，只在确认实机网络和物理急停后、并已备好现场验收资料后运行：
+首次使用建议先运行 `python3 check_env.py`，逐项确认系统、Python 3.12、ROS 2 Jazzy、腕距表、MotionControl 接口、运行时和直连网卡是否齐备；并通过 `--check` 后，在确认实机网络和物理急停后运行：
 
 ```bash
 ./serve-live --allow-steps
 ```
 
-页面初始只读/锁定；在本机交互终端输入 `enable 八位会话前缀` 后才会在限定时间内使能。浏览器打开 <http://127.0.0.1:8766/>。页面只监听本机回环地址；从 Mac 访问时在 Mac 终端建立 SSH 转发：
+浏览器打开 <http://127.0.0.1:8766/> 后页面会直接启用网页控制，无需在终端输入授权命令；窗口失焦、切换标签页或手动停用会自动停用本页，切回或点“启用控制”即可重新启用。页面只监听本机回环地址；从 Mac 访问时在 Mac 终端建立 SSH 转发：
 
 ```bash
 ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
@@ -79,12 +82,12 @@ python3 probe_env.py --json > env-$(hostname).json
 
 脚本会打印 OS/Python、ROS 2 Jazzy 关键文件、所有网卡及地址、到机器人的路由、面板资产路径和 `station_link()` 校验结果，不会探测机器人或修改网络。
 
-面板只有模拟模式（`./serve`）和正式模式（`./serve-live --allow-steps`）两个运行模式；没有 bench、只读预览或网页免授权模式。
+面板只有模拟模式（`./serve`）和正式模式（`./serve-live --allow-steps`）两个运行模式；正式模式使用网页直接控制，页面失焦自动停用；没有 bench、只读预览、接管或清除异常模式。
 
 ## 目录
 
-- [`xw5800_panel/README.md`](xw5800_panel/README.md)：完整运行步骤、正式模式授权、鼠标 AI 操作要点和离线测试；
-- [`xw5800_panel/LIVE.md`](xw5800_panel/LIVE.md)：吞吐节流、准入、授权、停止交还和网络/资产约束；
+- [`xw5800_panel/README.md`](xw5800_panel/README.md)：完整运行步骤、首次环境检测、网页直接控制、鼠标 AI 操作要点和离线测试；
+- [`xw5800_panel/LIVE.md`](xw5800_panel/LIVE.md)：吞吐节流、准入、网页直接控制、停止交还和网络/资产约束；
 - [`xw5800_panel/checks/ui.md`](xw5800_panel/checks/ui.md)：页面控件、状态与浏览器回归说明；
 - [`xw5800_panel/FIELD.md`](xw5800_panel/FIELD.md)、[`xw5800_panel/PROTOCOL.md`](xw5800_panel/PROTOCOL.md)：正式现场验收和记录要求；
 - [`xw5800_panel/CAMERAS.md`](xw5800_panel/CAMERAS.md)：头部/左腕相机接口；
@@ -92,4 +95,4 @@ python3 probe_env.py --json > env-$(hostname).json
 
 ## 安全说明
 
-网页“停止本页”只停止本页在途动作并锁定面板，不能代替物理急停，也不能阻止其他程序抢占机器人。bench 模式跳过现场验收检查，仅用于物理急停在场时的调试；正式运行前必须按 `FIELD.md` 和 `PROTOCOL.md` 完成现场核对。
+网页“停止本页”只停止本页在途动作并锁定面板，不能代替物理急停，也不能阻止其他程序抢占机器人。默认无标定/验收资料时使用放宽准入，跳过现场验收、姿态范围、碰撞登记和左手时基检查；正式运行前必须按 `FIELD.md` 和 `PROTOCOL.md` 完成现场核对。

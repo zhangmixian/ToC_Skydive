@@ -6,11 +6,9 @@ import argparse
 import hashlib
 from http.server import ThreadingHTTPServer
 import json
-import os
 import re
 import secrets
 import select
-import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -39,10 +37,9 @@ class LiveHTTPServer(ThreadingHTTPServer):
         self.executor = executor
         self.lock = threading.RLock()
         self.pages = {}
+        self.claimable = set()
         self.ids = set()
         self.owner = None
-        self.pending = None
-        self.pending_until = 0.0
         self.expiry = 0.0
         self.seq = 0
         self.last = None
@@ -61,7 +58,6 @@ class LiveHTTPServer(ThreadingHTTPServer):
         return client_address[0] == "127.0.0.1"
 
     def _revoke(self, why):
-        self.pending = None
         if self.op is not None:
             self.op.set()
         if self.owner is not None:
@@ -72,17 +68,11 @@ class LiveHTTPServer(ThreadingHTTPServer):
     def _watchdog(self):
         while not self.closed.wait(0.025):
             with self.lock:
-                if self.pending:
-                    try:
-                        if time.monotonic() >= self.pending_until or not self._health()["ready"]:
-                            self._revoke("待确认许可失效")
-                    except Exception:
-                        self._revoke("反馈读取失败")
                 if self.owner is None:
                     continue
                 now = time.monotonic()
                 if now >= self.expiry or now - self.pages.get(self.owner, 0) > HEARTBEAT:
-                    self._revoke("会话或人工授权到期")
+                    self._revoke("网页会话到期")
                 elif self.op is not None and now >= self.op_deadline:
                     self._revoke("单步超时，停止待确认")
                 else:
@@ -120,7 +110,7 @@ class LiveHTTPServer(ThreadingHTTPServer):
         s = self._health()
         now = time.monotonic()
         if self.owner and (not s["ready"] or now >= self.expiry or now - self.pages.get(self.owner, 0) > HEARTBEAT):
-            self._revoke("授权或反馈失效")
+            self._revoke("控制或反馈失效")
         owned = bool(token and self.owner == token)
         if self.owner and not owned:
             s.update(ready=False, available=[], reason="其他页面正在使用")
@@ -151,34 +141,26 @@ class LiveHTTPServer(ThreadingHTTPServer):
                 if len(self.pages) >= 64:
                     raise ValueError("本机页面数已达上限")
                 token = secrets.token_hex(16)
+                self.claimable.add(token)
             elif token not in self.pages:
                 raise ValueError("会话已失效，请刷新")
             elif token == self.owner and now - self.pages[token] > HEARTBEAT:
                 self._revoke("会话心跳过期")
             self.pages[token] = now
-            if self.pending == token:
-                self.pending = None
-                if now < self.pending_until and self._health()["ready"] and not self.owner and not self.op:
+            if token in self.claimable and self.owner is None and self.op is None:
+                try:
+                    ready = self._health()["ready"]
+                except Exception:
+                    ready = False
+                if ready:
                     self.owner = token
                     self.expiry = now + LEASE
                     self.seq += 1
-                    self.last = dict(action="enable", ok=True, message="已由终端限时授权")
+                    self.last = dict(action="enable", ok=True, message="网页直接控制已启用")
+                    self.claimable.discard(token)
+            if token == self.owner:
+                self.expiry = now + LEASE
             return self._state(token)
-
-    def enable(self, prefix):
-        with self.lock:
-            if not re.fullmatch("[a-f0-9]{8}", prefix):
-                raise ValueError("仅前台终端可限时授权")
-            hits = [k for k in self.pages if k.startswith(prefix)]
-            if len(hits) != 1 or time.monotonic() - self.pages[hits[0]] > 30.0:
-                raise ValueError("页面不唯一或心跳已过期")
-            if self.pending or self.owner or self.op:
-                raise ValueError("已有授权或操作，不能续期或抢占")
-            s = self._health()
-            if not s["ready"]:
-                raise ValueError(s["reason"] or "没有核验通过的轴")
-            self.pending = hits[0]
-            self.pending_until = time.monotonic() + 10.0
 
     def command(self, body, started=None, connected=lambda: True):
         token = body.get("session") if type(body) is dict else None
@@ -213,8 +195,9 @@ class LiveHTTPServer(ThreadingHTTPServer):
                 return reject(409, "本次请求上限已到")
             self.ids.add(key)
             if a in ("stop", "disable"):
-                if (self.owner or self.pending) and token != (self.owner or self.pending):
+                if self.owner and token != self.owner:
                     return reject(403, "不能操作其他页面")
+                self.claimable.discard(token)
                 busy = self.op is not None
                 self._revoke("本页已锁定")
                 self.seq += 1
@@ -224,11 +207,29 @@ class LiveHTTPServer(ThreadingHTTPServer):
                 return 200, self._state(token)
             if a in LEGACY_TORSO:
                 return reject(403, "腰膝仅提供只读反馈")
-            if a in ("enable", "reset"):
-                return reject(403, "网页不可使能或复位实机")
+            if a == "enable":
+                if self.owner and self.owner != token:
+                    return reject(403, "其他页面正在使用")
+                if self.op or body["seq"] != self.seq or started is None or not 0 <= time.monotonic() - started <= 0.25:
+                    return reject(409, "指令过期或忙碌，不补发")
+                if not connected():
+                    self._revoke("页面断线")
+                    return reject(409, "连接已断开")
+                s = self._health()
+                if not s["ready"]:
+                    self.claimable.discard(token)
+                    return reject(403, s["reason"] or "没有核验通过的方向")
+                self.owner = token
+                self.expiry = time.monotonic() + LEASE
+                self.claimable.discard(token)
+                self.seq += 1
+                self.last = dict(action="enable", ok=True, message="网页直接控制已启用")
+                return 200, self._state(token)
+            if a == "reset":
+                return reject(403, "网页不可复位实机")
             s = self._state(token)
             if not s["enabled"] or a not in s["available"]:
-                return reject(403, s["reason"] or "本页未授权")
+                return reject(403, s["reason"] or "本页未启用")
             if self.op or body["seq"] != self.seq or started is None or not 0 <= time.monotonic() - started <= 0.25:
                 return reject(409, "指令过期或忙碌，不补发")
             if not connected():
@@ -393,39 +394,19 @@ class LiveHandler(Handler):
         self.send_data(*self.server.command(body, self.received_at, connected))
 
 
-def terminal(server):
-    for line in sys.stdin:
-        cmd = line.strip()
-        if cmd == "lock":
-            with server.lock:
-                server._revoke("终端锁定")
-        elif cmd.startswith("enable "):
-            try:
-                server.enable(cmd[7:])
-                print("请在 10 秒内返回原页面，复核通过后限时 30 秒，不自动续期", flush=True)
-            except ValueError as e:
-                print(e, flush=True)
-    with server.lock:
-        server._revoke("终端断开")
-
-
 def main():
     from live_start import connect, selfcheck, clean_environment
 
     parser = argparse.ArgumentParser(description="XW5800 本机正式模式面板")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--check", action="store_true", help="只做离线依赖检查，不初始化 ROS")
-    parser.add_argument("--allow-steps", action="store_true", help="允许终端检查单步条件，缺验证仍锁定")
+    parser.add_argument("--allow-steps", action="store_true", help="允许网页单步控制，缺验证仍锁定")
     args = parser.parse_args()
     if args.check:
         selfcheck()
         return
     if not args.allow_steps:
         parser.error("实机仅提供正式模式，请使用 --allow-steps；离线检查用 --check")
-    if not sys.stdin.isatty():
-        parser.error("人工授权必须使用本机交互终端")
-    if any(name in os.environ for name in ("SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION")):
-        parser.error("仅限本机终端")
     clean_environment()
     from live_station import calibration
 
@@ -446,12 +427,10 @@ def main():
             if relaxed:
                 print(
                     "警告：未登记 station-calibration.json 和验收记录，正式模式以放宽准入运行；"
-                    "保留终端授权、关节限位、腕距、FK/IK 和停止保护。",
+                    "保留关节限位、腕距、FK/IK 和停止保护。",
                     flush=True,
                 )
-            print("本机终端输入 enable 加空格及页面 8 位会话前缀，lock 立即锁定。", flush=True)
-            threading.Thread(target=terminal, args=(server,), daemon=True).start()
-        print(f"XW5800 live · 初始锁定 http://127.0.0.1:{server.server_port}/", flush=True)
+        print(f"XW5800 live · 网页直接控制 http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever(0.1)
         except KeyboardInterrupt:

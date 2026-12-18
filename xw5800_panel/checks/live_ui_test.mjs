@@ -65,7 +65,15 @@ const server=createServer(async(req,res)=>{
  const data=JSON.parse(raw);calls.push(data);
  assert.equal(data.session,sid);
  assert.deepEqual(Object.keys(data).sort(),["action","id","seq","session","step"]);
- assert(!["enable","reset","clear_fault","hand_reset"].includes(data.action));
+ assert(!["reset","clear_fault","hand_reset"].includes(data.action));
+ if(data.action==="enable"){
+  assert.equal(data.seq,snapshot.seq);
+  assert(snapshot.ready&&!snapshot.busy);
+  snapshot.enabled=true;snapshot.stopped=false;snapshot.expires_ms=30000;
+  snapshot.seq++;
+  snapshot.last={action:"enable",ok:true,message:"替身网页直接控制"};
+  return reply(200,"application/json",JSON.stringify(snapshot));
+ }
  const safety=["stop","disable"].includes(data.action);
  if(!safety && reject)return reply(409,"application/json",JSON.stringify({...snapshot,error:"测试拒绝"}));
  if(!safety){
@@ -152,18 +160,20 @@ try {
  await cdp("Page.navigate",{url});
  await delay(500);
  const status=async s=>wait('document.body.dataset.status==="'+s+'"');
- const enabled=async()=>{snapshot.enabled=true;snapshot.stopped=false;snapshot.seq++;snapshot.expires_ms=30000;snapshot.last={action:"enable",ok:true,message:"替身终端授权"};await status("enabled");};
+ const enabled=async()=>{snapshot.enabled=true;snapshot.stopped=false;snapshot.seq++;snapshot.expires_ms=30000;snapshot.last={action:"enable",ok:true,message:"替身网页直接控制"};await status("enabled");};
  const disabled=async selector=>evaluate('document.querySelector("'+selector+'").disabled');
  await status("readonly");
  assert.equal(calls.length,0);
  assert.equal(freshReads,1);
  assert(leaseReads>0);
- assert(await disabled("#reset")&&await disabled("#toggle-control")&&await disabled("#x-plus"));
+ assert(await disabled("#reset")&&!await disabled("#toggle-control")&&await disabled("#x-plus"));
+ assert.equal(await evaluate('document.getElementById("toggle-control").dataset.action'),"enable");
+ assert.equal(await evaluate('document.getElementById("toggle-label").textContent'),"启用控制");
  assert.equal(await evaluate('document.getElementById("session-id").textContent'),"会话 1234abcd");
  assert.equal(await evaluate('document.getElementById("value-thumb").textContent'),"0.520 rad");
  assert.equal(await evaluate('document.getElementById("value-knee").textContent'),"—");
  assert.equal(await evaluate('document.getElementById("axis-0").textContent'),"+42.5 mm");
- await key("KeyP");await key("KeyR");await key("KeyW");
+ await key("KeyR");await key("KeyW");
  assert.equal(calls.length,0);
  await wait('document.querySelectorAll("#curve-legend .curve-chip").length===2');
  await wait('document.getElementById("curve-empty").hidden===true');
@@ -180,7 +190,7 @@ try {
  await wait('document.getElementById("curve-empty").hidden===false');
  assert.match(await evaluate('document.getElementById("curve-empty").textContent'),/添加曲线/);
  console.log("PASS realtime curve catalog, default wrist torque, add/remove/clear and empty message");
- console.log("PASS read-only, no requests, session prefix, unknown fields, terminal-only authorization");
+ console.log("PASS read-only, no motion requests, session prefix, unknown fields, direct web control");
  assert.equal(await evaluate('getComputedStyle(document.querySelector("#view-head .view-label")).display'),"flex");
  assert.equal(await evaluate('getComputedStyle(document.querySelector("#view-wrist .view-label")).display'),"flex");
  assert.equal(await evaluate('document.querySelector("#view-head .view-label").textContent'),"头部相机");
@@ -191,11 +201,14 @@ try {
  assert.equal(await evaluate('document.getElementById("reason").textContent'),"离线替身 · 测试数据");
  snapshot.enabled=false;snapshot.stopped=true;snapshot.expires_ms=0;snapshot.seq++;await status("readonly");
  assert.equal(calls.length,0);
- assert.match(await evaluate('document.getElementById("reason").textContent'),/enable 1234abcd/);
+ assert.match(await evaluate('document.getElementById("reason").textContent'),/网页未启用/);
  assert.equal(await evaluate('document.getElementById("support-hand").textContent'),"四槽未标定");
  assert.equal(await evaluate('document.getElementById("yaw-plus").dataset.reason'),"该方向缺少实测反馈");
  assert.match(await evaluate('document.getElementById("support-arm").textContent'),/支持 W S/);
- console.log("PASS terminal authorization, per-axis reasons and read-only guidance");
+ await click("#toggle-control");
+ await status("enabled");
+ assert.equal(calls.at(-1).action,"enable");
+ console.log("PASS direct web enable, per-axis reasons and read-only guidance");
  await evaluate('(()=>{const s=document.getElementById("curve-series");s.value="preset:wrist";})()');
  await click("#curve-add");
  await wait('document.querySelectorAll("#curve-legend .curve-chip").length===2');
@@ -229,6 +242,7 @@ try {
   await wait('document.querySelector("#view-wrist .frame-status").hidden');
  }
  console.log('PASS same-origin JPEG, primary swap, no cached picture on error');
+ calls.length=0;
  await enabled();
  assert(!await disabled("#x-plus")&&await disabled("#yaw-plus"));
  assert(await evaluate('!document.querySelector("[data-action^=waist],[data-action^=knee]")'));
@@ -266,21 +280,23 @@ try {
  assert.equal(await evaluate('document.getElementById("move-step").textContent'),"5 mm");
  await click("#step-normal");
  await evaluate('window.dispatchEvent(new Event("focus"))');
- await delay(350);assert(await disabled("#x-plus"));
+ await delay(350);await status("enabled");assert.equal(calls.at(-1).action,"enable");
  console.log("PASS stop wins delayed reply, focus loss disables only current session and suspends heartbeats");
  await evaluate('window.dispatchEvent(new Event("blur"))');
  await delay(250);
  await evaluate('window.dispatchEvent(new Event("focus"))');
- await enabled();
+ await status("enabled");
  assert.equal(freshReads,1);
- assert.match(await evaluate('document.getElementById("lease").textContent'),/剩余/);
+ assert.match(await evaluate('document.getElementById("lease").textContent'),/网页控制中/);
  noFrames=true;
  await wait('document.getElementById("x-plus").disabled');
  await delay(350);assert.equal(calls.at(-1).action,"disable");
  noFrames=false;await status("readonly");
- await enabled();snapshot.expires_ms=0;await delay(450);
+ await click("#toggle-control");await status("enabled");
+ assert.equal(calls.at(-1).action,"enable");
+ await key("KeyP");await delay(400);
  assert.equal(calls.at(-1).action,"disable");await status("readonly");
- console.log("PASS fresh terminal grant after blur, disabled on image or lease loss");
+ console.log("PASS focus auto-resume, disabled on image loss or manual stop, web re-enable");
  await enabled();
  snapshot.age_ms=1000;
  await status("stale");

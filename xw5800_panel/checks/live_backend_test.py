@@ -140,8 +140,9 @@ class Checks(unittest.TestCase):
     def armed(self):
         s = self.server()
         key = s.snapshot()["session"]
-        s.enable(key[:8])
-        return s, s.snapshot(key)
+        state = s.snapshot(key)
+        self.assertTrue(state["enabled"], state)
+        return s, state
 
     def test_simulation_torso_axes_never_reach_live_executor(self):
         s, state = self.armed()
@@ -294,13 +295,14 @@ class Checks(unittest.TestCase):
         self.assertEqual(s.command(p, time.monotonic())[0], 409)
         self.assertEqual(s.command(packet(state), time.monotonic())[0], 409)
 
-    def test_lease(self):
+    def test_web_disable_and_enable(self):
         s, state = self.armed()
         self.assertEqual(s.command(packet(state), time.monotonic() - 1)[0], 409)
-        s.expiry = time.monotonic() - 1
-        self.assertFalse(s.snapshot(state["session"])["enabled"])
-        with self.assertRaises(ValueError):
-            s.enable("0000")
+        self.assertEqual(s.command(packet(state, "disable"), time.monotonic())[0], 200)
+        state = s.snapshot(state["session"])
+        self.assertFalse(state["enabled"])
+        self.assertEqual(s.command(packet(state, "enable"), time.monotonic())[0], 200)
+        self.assertTrue(s.snapshot(state["session"])["enabled"])
         self.assertFalse(self.f.calls)
 
     def test_missing_heartbeat(self):
@@ -432,8 +434,6 @@ class Checks(unittest.TestCase):
             self.assertFalse(s["ready"])
             self.assertIsNone(s["arm"])
             self.assertEqual(s["available"], [])
-            with self.assertRaises(ValueError):
-                server.enable(s["session"][:8])
             self.assertEqual(server.command(packet(s), time.monotonic())[0], 403)
             with patch("camera_live.time.monotonic_ns", return_value=time.monotonic_ns() + 600_000_000):
                 self.assertFalse(server.snapshot(s["session"])["cameras"]["head"])
@@ -480,9 +480,9 @@ class Checks(unittest.TestCase):
             status, raw, h = call("/api/state")
             self.assertEqual(status, 200)
             state = json.loads(raw)
-            self.assertFalse(state["enabled"])
+            self.assertTrue(state["enabled"])
             cookie = h["Set-Cookie"].split(";")[0]
-            for action in ("x+", "enable", "reset", "waist+"):
+            for action in ("reset", "waist+"):
                 self.assertEqual(call("/api/command", packet(state, action), Cookie=cookie)[0], 403)
             for action in ("stop", "disable"):
                 status, raw, _ = call("/api/command", packet(state, action))

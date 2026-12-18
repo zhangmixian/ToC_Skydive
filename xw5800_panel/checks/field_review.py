@@ -25,7 +25,7 @@ COMMON = "实机资产号、排他联锁记录和独立见证的原始记录"
 
 
 def capture(label: str) -> None:
-    # Read the existing unarmed live page. Querying its state cannot grant a new session motion authority.
+    # Read-only live state capture; no command requests are sent.
     conn = HTTPConnection("127.0.0.1", 8766, timeout=1)
     headers = {}
     rows = []
@@ -56,7 +56,7 @@ def capture(label: str) -> None:
 
 def main() -> None:
     os.umask(0o077)
-    p = argparse.ArgumentParser(description="8766 分组验收。仅读取本机文件或正式模式未授权只读状态。")
+    p = argparse.ArgumentParser(description="8766 分组验收。仅读取本机文件或正式模式只读状态。")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--capture", choices=("arm", "hand-open", "hand-closed"))
     mode.add_argument("--review", choices=tuple(NEED))

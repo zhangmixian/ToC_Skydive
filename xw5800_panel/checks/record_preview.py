@@ -13,8 +13,8 @@ def sample(connection: HTTPConnection, headers: dict) -> dict:
     connection.request("GET", "/api/state", headers=headers)
     result = connection.getresponse()
     body = json.loads(result.read())
-    if result.status != 200 or body["mode"] != "live" or body["enabled"]:
-        raise ValueError("需要 8766 实机未授权状态")
+    if result.status != 200 or body["mode"] != "live":
+        raise ValueError("需要 8766 实机状态")
     headers["X-Panel-Session"] = body["session"]
     if body["age_ms"] is None or body["age_ms"] > 250 or body["arm"] is None:
         raise ValueError("反馈不全或过期 · " + str(body.get("reason", "未知通道")))
@@ -43,7 +43,7 @@ def main() -> None:
                 time.sleep(0.1)
     finally:
         conn.close()
-    print(f"30 次实机未授权采样，不能作为停稳或断链试验证明。{path}")
+    print(f"30 次实机只读状态采样，不能作为停稳或断链试验证明。{path}")
 
 
 if __name__ == "__main__":

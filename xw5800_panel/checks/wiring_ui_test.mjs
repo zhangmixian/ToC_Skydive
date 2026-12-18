@@ -19,23 +19,22 @@ export async function integration({root,frames,cdp,evaluate,wait,click,key,delay
   assert(Number.isInteger(port)&&port>0);
   await cdp("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
   const status=name=>wait('document.body?.dataset.status==="'+name+'"');
-  await status("readonly");
+  await status("enabled");
   const position=()=>evaluate('[...document.querySelectorAll(".controls button.key")].map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})');
   const before=await position();
   const prefix=await evaluate('document.querySelector("#session-id").textContent');
   assert.match(prefix,/^会话 [a-f0-9]{8}$/);
-  await key("KeyP");await key("KeyR");await click("#x-plus");
+  await key("KeyR");
   assert.deepEqual(await send("history"),[]);
   await evaluate('window.dispatchEvent(new Event("blur"))');
   await wait('document.querySelector("#feedback").textContent.includes("锁定")');
-  await send("grant");
   await evaluate('window.dispatchEvent(new Event("focus"))');
   await status("enabled");
   assert.equal(await evaluate('document.querySelector("#session-id").textContent'),prefix);
   assert.equal(await evaluate('document.querySelector("#value-waist").textContent'),"+4.8°");
   assert.deepEqual(await position(),before);
   if(process.env.CAPTURE)await snap("wiring-authorized");
-  console.log("PASS isolated LiveHTTPServer, same page terminal grant, stable positions, blocked axes");
+  console.log("PASS isolated LiveHTTPServer, direct web control, focus resume, stable positions, blocked axes");
   const history=[];
   assert(await evaluate('!document.querySelector("[data-action^=waist],[data-action^=knee]")'));
   for(const [selector,command,step] of [["#x-plus","x+","normal"],["#grip-plus","grip+","fine"],["#thumb-minus","thumb-","coarse"],["#x-plus","x+","fine"]]){
