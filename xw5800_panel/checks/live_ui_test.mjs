@@ -65,20 +65,15 @@ const server=createServer(async(req,res)=>{
  const data=JSON.parse(raw);calls.push(data);
  assert.equal(data.session,sid);
  assert.deepEqual(Object.keys(data).sort(),["action","id","seq","session","step"]);
- const enabling=data.action==="enable"&&snapshot.no_auth===true;
- const recovery=data.action==="clear_fault";
- assert(!["enable","reset"].includes(data.action)||enabling);
- assert(!recovery||snapshot.recoverable===true);
+ assert(!["enable","reset","clear_fault","hand_reset"].includes(data.action));
  const safety=["stop","disable"].includes(data.action);
- if(!safety && !enabling && !recovery && reject)return reply(409,"application/json",JSON.stringify({...snapshot,error:"测试拒绝"}));
- if(!safety && !enabling && !recovery){
+ if(!safety && reject)return reply(409,"application/json",JSON.stringify({...snapshot,error:"测试拒绝"}));
+ if(!safety){
   assert.equal(data.seq,snapshot.seq);
   assert(snapshot.enabled&&!snapshot.stopped&&snapshot.ready&&!snapshot.busy&&snapshot.available.includes(data.action));
  }
  snapshot.seq++;
  if(safety){snapshot.stopped=true;snapshot.enabled=false;snapshot.expires_ms=0;}
- if(enabling){snapshot.enabled=true;snapshot.stopped=false;snapshot.ready=true;snapshot.other_page=false;snapshot.reason="离线替身 · 测试数据";snapshot.expires_ms=31536000000;}
- if(recovery){snapshot.recoverable=false;snapshot.ready=true;snapshot.stopped=false;snapshot.enabled=true;snapshot.stop_status=null;snapshot.expires_ms=31536000000;}
   snapshot.last={action:data.action, ok:true, message:"替身收到 "+data.action};
   const answer=JSON.stringify(snapshot);
   if(!safety&&commandDelay)await delay(commandDelay);
@@ -310,50 +305,6 @@ try {
  lose=false;await delay(600);assert(await disabled("#x-plus"));
  snapshot.mode="simulation";await status("offline");
  assert.equal(await evaluate('document.body.dataset.mode'),"live");
- snapshot={...initial(),no_auth:true,enabled:false,stopped:true,expires_ms:0,seq:snapshot.seq+1,last:null};
- calls.length=0;reject=false;lose=false;stateDelay=0;noFrames=false;commandDelay=0;
- await cdp("Page.reload");await delay(500);await status("readonly");
- assert.equal(await evaluate('document.getElementById("device").textContent'),"bench 免授权");
- assert.equal(await evaluate('document.getElementById("toggle-label").textContent'),"启用控制");
- assert.equal(await evaluate('document.getElementById("stop-state").textContent'),"仅停止本页动作");
- await click("#toggle-control");await status("enabled");
- assert.equal(calls.at(-1).action,"enable");
- await evaluate('window.dispatchEvent(new Event("blur"))');
- await wait('document.body.dataset.status==="paused"');
- await delay(250);assert.equal(calls.at(-1).action,"disable");
- await evaluate('window.dispatchEvent(new Event("focus"))');
- await status("enabled");assert.equal(calls.at(-1).action,"enable");
- const beforeBenchReject=calls.length;
- reject=true;await key("KeyW");await delay(500);await status("enabled");
- assert.equal(calls.length,beforeBenchReject+1);assert.equal(calls.at(-1).action,"x+");
- assert.equal(await disabled("#x-plus"),false);
- assert.match(await evaluate('document.getElementById("feedback").textContent'),/测试拒绝/);
- reject=false;
- snapshot={...initial(),no_auth:true,enabled:false,stopped:true,ready:false,other_page:true,reason:"其他页面正在使用",expires_ms:0,seq:snapshot.seq+1,last:null};
- await status("unavailable");
- assert.equal(await evaluate('document.getElementById("toggle-label").textContent'),"接管本页");
- assert.equal(await disabled("#toggle-control"),false);
- assert.match(await evaluate('document.getElementById("reason").textContent'),/接管控制/);
- await click("#toggle-control");
- await status("enabled");
- assert.equal(calls.at(-1).action,"enable");
- assert.equal(await evaluate('document.getElementById("toggle-label").textContent'),"停用本页");
- console.log("PASS bench foreground page takes over from another page");
- snapshot={...initial(),no_auth:true,enabled:false,stopped:true,ready:false,recoverable:true,stop_status:"unconfirmed",expires_ms:0,seq:snapshot.seq+1,last:{action:"disable",ok:false,message:"停止或交还未确认，请现场核对"}};
- await status("unavailable");
- assert.equal(await evaluate('document.getElementById("clear-fault").hidden'),false);
- assert.equal(await disabled("#clear-fault"),false);
- assert(await disabled("#toggle-control"));
- assert.match(await evaluate('document.getElementById("reason").textContent'),/清除异常/);
- assert(await evaluate('(()=>{const r=document.getElementById("clear-fault").getBoundingClientRect();return r.width>0&&r.height>0&&r.x>=0&&r.y>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1})()'));
- await click("#clear-fault");
- await status("enabled");
- assert.equal(calls.at(-1).action,"clear_fault");
- assert.equal(await evaluate('document.getElementById("clear-fault").hidden'),true);
- assert.equal(await evaluate('document.getElementById("stop-state").textContent'),"仅停止本页动作");
- console.log("PASS bench recoverable fault clears with one click and re-enables control");
- assert.deepEqual(events,[]);
- console.log("PASS bench no-auth, enable/re-enable first click, blur auto-resume, no stale stop state");
  assert.deepEqual(events,[]);
  console.log("PASS stale data, rejection, timeout, connection loss, no auto-enable or fallback, no page errors");
  }

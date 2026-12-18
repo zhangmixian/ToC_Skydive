@@ -1,4 +1,4 @@
-"""ROS 2 feedback with read-only Control status time observations in preview."""
+"""ROS 2 feedback with read-only Control status time observations for the live panel."""
 
 from __future__ import annotations
 
@@ -149,10 +149,8 @@ def check_status(motion, control, *, allow_failed=False):
 
 
 class ReadOnlyBridge:
-    def __init__(self, reason="等待已核验的 ROS 数据链路", *, preview=False, bench=False):
+    def __init__(self, reason="等待已核验的 ROS 数据链路"):
         self.reason = reason
-        self.preview = preview
-        self.bench = bench
         self.pose_source = BASE_FRAME
         self._lock = threading.Lock()
         self.samples = {}
@@ -163,8 +161,6 @@ class ReadOnlyBridge:
         self.curve_errors = {}
         self.control = None
         self.latest_stamp = {}
-        self.stamp_epoch_ns = time.monotonic_ns()
-        self.stamp_rejects = {key: {} for key in TOPICS}
         self.pair_clock = None
         self.joint_clocks = {}
         self.arm_clocks = deque(maxlen=400)
@@ -271,9 +267,6 @@ class ReadOnlyBridge:
                 self.previous.pop(key, None)
                 self.errors[key] = info["reason"]
                 return
-            if self.preview:
-                self.errors.pop(key, None)
-                return
             if info["preview_only"]:
                 self.errors[key] = "缺少 G3 独立同步误差上界，不能确认静止"
                 return
@@ -335,8 +328,6 @@ class ReadOnlyBridge:
 
     def _commit_pair(self, probe):
         self.pair_clock.advance(probe)
-        if self.preview:
-            return
         now = time.monotonic()
         info, pair = self.pair_clock.snapshot(arm_time.raw_ns(), time.time_ns())
         if pair is None:
@@ -353,7 +344,7 @@ class ReadOnlyBridge:
         self.frames["pose"] = frame
 
     def pose_frame_ok(self, frame):
-        return frame == self.pose_source or ((self.preview or self.bench) and frame == "base_link")
+        return frame == self.pose_source
 
     def _clear_pair(self):
         for key in ("arm", "pose"):
@@ -411,30 +402,24 @@ class ReadOnlyBridge:
             rx = info["received_timestamp"] if isinstance(info, dict) else info.received_timestamp
             now_ns = time.monotonic_ns()
             now = time.time_ns()
-            paired = self.pair_clock is not None and key in ("arm", "pose") and not self.bench
+            paired = self.pair_clock is not None and key in ("arm", "pose")
             valid_time = (
-                0 < rx <= now and now - rx <= 250_000_000
-                if self.bench
-                else 0 < rx <= now
+                0 < rx <= now
                 and now - rx <= 250_000_000
                 and source > 0
                 and 0 <= stamp.nanosec < 1_000_000_000
             )
             if not valid_time or (
-                not self.bench
-                and not paired
-                and key not in self.joint_clocks
-                and (source > rx or now - source > 250_000_000)
+                not paired and key not in self.joint_clocks and (source > rx or now - source > 250_000_000)
             ):
                 rejection = ("clock", rx - source)
                 raise ValueError(
                     f"时钟异常，接收减源戳 {(rx - source) / 1e6:.1f} ms，源戳龄 {(now - source) / 1e6:.1f} ms"
                 )
-            if not self.bench:
-                step_ns = source - self.latest_stamp.get(key, 0)
-                if step_ns <= 0:
-                    rejection = ("duplicate" if step_ns == 0 else "rollback", step_ns)
-                    raise ValueError("反馈源戳重复" if step_ns == 0 else "反馈源戳倒退")
+            step_ns = source - self.latest_stamp.get(key, 0)
+            if step_ns <= 0:
+                rejection = ("duplicate" if step_ns == 0 else "rollback", step_ns)
+                raise ValueError("反馈源戳重复" if step_ns == 0 else "反馈源戳倒退")
             if key == "pose":
                 # In manual mode only the explicitly reviewed source is eligible for FK verification.
                 frame = msg.header.frame_id
@@ -463,17 +448,6 @@ class ReadOnlyBridge:
                 if count != 1:
                     raise ValueError(f"发布者数量 {count}，要求 1")
             with self._lock:
-                if self.bench:
-                    # Bench trusts the live DDS messages and uses local receipt time, not the robot clock.
-                    self.latest_stamp[key] = source
-                    if key in self.samples:
-                        self.previous[key] = self.samples[key]
-                    if key == "pose" and self.frames.get(key) != msg.header.frame_id:
-                        self.origin = None
-                    self.frames[key] = msg.header.frame_id
-                    self.errors.pop(key, None)
-                    self.samples[key] = (now_ns * 1e-9, values)
-                    return
                 if key in self.joint_clocks:
                     sent = info["source_timestamp"] if isinstance(info, dict) else info.source_timestamp
                     self.joint_clocks[key].add(source, sent, rx, values, msg.header.frame_id)
@@ -482,7 +456,7 @@ class ReadOnlyBridge:
                 if paired:
                     sent = info["source_timestamp"] if isinstance(info, dict) else info.source_timestamp
                     self.pair_clock.add(key, source, sent, rx, values, msg.header.frame_id)
-                    if not self.preview and key == "arm":
+                    if key == "arm":
                         self.arm_clocks.append((now_ns, source - now_ns))
                     self.latest_stamp[key] = source
                     self.errors.pop(key, None)
@@ -501,19 +475,9 @@ class ReadOnlyBridge:
             with self._lock:
                 if key in self.joint_clocks:
                     self._reject_joint(key, str(error))
-                if not self.bench and self.pair_clock is not None and key in ("arm", "pose"):
+                if self.pair_clock is not None and key in ("arm", "pose"):
                     self.pair_clock.reset(str(error))
                     self._clear_pair()
-                if rejection and self.preview:
-                    # Replace the whole record so a previously returned snapshot remains stable.
-                    kind, delta_ns = rejection
-                    counters = self.stamp_rejects[key]
-                    counters[kind] = {
-                        "count": counters.get(kind, {}).get("count", 0) + 1,
-                        "at_ns": now,
-                        "delta_ns": delta_ns,
-                        "source_age_ns": now - source,
-                    }
                 if key == "arm":
                     self.arm_clocks.clear()
                 self.samples.pop(key, None)
@@ -552,34 +516,8 @@ class ReadOnlyBridge:
         why = self.reason
         state = empty(why or "只读反馈，未验证的运动轴已锁定")
         with self._lock:
-            if self.preview:
-                state["stamp_diagnostics"] = {
-                    "epoch_ns": self.stamp_epoch_ns,
-                    "channels": {k: dict(items) for k, items in self.stamp_rejects.items()},
-                }
             now = time.monotonic()
             valid = {k: (t, v) for k, (t, v) in self.samples.items() if 0 <= now - t <= FRESH}
-            if self.preview and self.pair_clock is not None:
-                valid.pop("arm", None)
-                valid.pop("pose", None)
-                info, pair = self.pair_clock.snapshot(arm_time.raw_ns(), time.time_ns())
-                state["stamp_diagnostics"]["arm_clock"] = info
-                if pair is not None:
-                    joints, pose, actual_frame = pair
-                    if self.frames.get("pose") != actual_frame:
-                        self.origin = None
-                    self.frames["pose"] = actual_frame
-                    stamp = now - info["age_ms"][1] / 1000
-                    valid.update(arm=(stamp, joints), pose=(stamp, pose))
-                else:
-                    why = "左臂校时 · " + info["reason"]
-                for key, clock in self.joint_clocks.items():
-                    info, row = clock.snapshot(arm_time.raw_ns(), time.time_ns())
-                    state["stamp_diagnostics"][key + "_clock"] = info
-                    if row is None:
-                        self.errors[key] = info["reason"]
-                    else:
-                        valid[key] = (now - info["age_ms"][1] / 1000, row[0])
             missing = [
                 f"{label} · {self.errors.get(k, '已过期' if k in self.samples else '未收到')}"
                 for k, label in LABELS.items()
@@ -615,14 +553,6 @@ class ReadOnlyBridge:
                 missing.append(f"末端与关节相差 {skew_ms:.1f} ms，等待 30 ms 内配对")
             if missing:
                 state["reason"] = "；".join(missing)
-            elif self.preview and state["arm"] is not None:
-                state["reason"] = f"只读预览 · 末端相对位姿 {frame} · 动作锁定"
-        if why and self.pair_clock is not None:
-            state["reason"] = why
-        elif self.preview and self.pair_clock is not None and state["arm"] is not None:
-            state["reason"] = "只读 · 左臂同戳配对，时延按上界计算 · " + state["reason"]
-        if self.preview and "hand" in self.joint_clocks and "hand" in valid:
-            state["reason"] += " · 左手时延为估算，仅供预览"
         if self.camera_reason:
             state["reason"] += "；" + self.camera_reason
         state["cameras"].update({v: self.latest_frame(v) is not None for v in ("head", "wrist")})

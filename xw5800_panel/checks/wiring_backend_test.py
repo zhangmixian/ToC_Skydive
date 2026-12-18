@@ -208,7 +208,7 @@ class Robot:
             assert name == "/motion/cartesian_goal" and self.generation == "0"
             assert args["frame"] == "base_link" and 300 <= args["duration_ms"] <= 600000
             self.durations.append(args["duration_ms"])
-            limit = ls.BENCH_MAX_JOINT_CHANGE_RAD if self.b.bench else ls.MAX_JOINT_CHANGE_RAD
+            limit = ls.MAX_JOINT_CHANGE_RAD
             assert "right" not in args and "trajectory" not in args and args["max_joint_change_rad"] == limit
             assert args["request_id"] == req.request_id
             xyz, quat = args["left"]["position"], args["left"]["orientation"]
@@ -260,57 +260,6 @@ class Robot:
         return result
 
 
-class FakeGateway:
-    def __init__(self, robot):
-        self.robot = robot
-
-    def motion(self, method, request, *, read=False):
-        if method == "motion/hand_jog":
-            return self.robot.hand_jog(request)
-        if method == "motion/stop":
-            return self.robot.hand_stop()
-        services = {"motion/status": ls.STATUS, "motion/cartesian_goal": ls.MOVE, "motion/operation": ls.OP}
-        req = NS(request_id=request.get("request_id", ""), arguments_json=json.dumps(request))
-        res = self.robot.call(services[method], req).result()
-        data = json.loads(res.result_json)
-        if res.status_code not in (200, 202):
-            raise RuntimeError(json.dumps(data))
-        return data if method == "motion/status" else data | {"status_code": res.status_code}
-
-    def manager(self, action, value):
-        req = NS(request_id="", arguments_json=json.dumps(dict(action=action, value=value)))
-        res = self.robot.call(ls.MANAGER, req).result()
-        return json.loads(res.result_json)
-
-    def available(self, method):
-        return True
-
-
-def _robot_hand_jog(self, request):
-    assert self.generation == "0"
-    self.operation = request["request_id"]
-    self.op_kind = "hand"
-    self.motion = "in_progress"
-    self.owner = "hand_jog:" + self.operation
-    self.generation = "77"
-    self.hand_goal = np.array(request["target"], dtype=float)
-    self.until = time.monotonic() + 0.08
-    self.calls.append("hand")
-    time.sleep(0.01)
-    return dict(operation_id=self.operation, state="accepted", status_code=202)
-
-
-def _robot_hand_stop(self):
-    if self.motion == "in_progress":
-        self.motion = "failed"
-    self.owner, self.generation = "none", "0"
-    return dict(status_code=200)
-
-
-Robot.hand_jog = _robot_hand_jog
-Robot.hand_stop = _robot_hand_stop
-
-
 class Suite(unittest.TestCase):
     def setUp(self):
         self.robot = Robot()
@@ -338,9 +287,7 @@ class Suite(unittest.TestCase):
     def post(self, action, seq):
         return self.call(dict(id=uuid4().hex, step="fine", seq=seq, session=self.key, action=action))
 
-    def launch(
-        self, manual=True, cal=(BASIS, STROKES, dict(torso="独立腰膝未核准")), source="left_base_link", bench=False
-    ):
+    def launch(self, cal=(BASIS, STROKES, dict(torso="独立腰膝未核准")), source="left_base_link"):
         started = threading.Event()
         run = live_server.LiveHTTPServer.serve_forever
 
@@ -375,13 +322,8 @@ class Suite(unittest.TestCase):
             patch("live_start.clean_environment"),
             patch("live_start.route", side_effect=lambda: self.robot.link),
             patch.object(ls, "calibration", return_value=(*cal, approval, source)),
-            patch.object(ls, "Gateway", lambda *args, **kwargs: FakeGateway(self.robot)),
             patch.object(live_server.LiveHTTPServer, "serve_forever", mark),
-            patch.object(
-                sys,
-                "argv",
-                ["serve-live", "--port", "0"] + (["--allow-steps"] if manual else []) + (["--bench"] if bench else []),
-            ),
+            patch.object(sys, "argv", ["serve-live", "--port", "0", "--allow-steps"]),
             patch.object(sys, "stdin", Terminal()),
         ):
             p.start()
@@ -486,12 +428,6 @@ class Suite(unittest.TestCase):
         self.assertFalse(self.launch()["ready"])
         self.assertFalse(self.robot.calls)
 
-    def test_readonly(self):
-        self.assertFalse(self.launch(False)["ready"])
-        self.assertIsNone(self.s.executor)
-        self.assertEqual(self.post("x+", 0)[0], 403)
-        self.assertFalse(self.robot.calls)
-
     def test_reviewed_motion_frame_requires_matching_fk(self):
         self.robot.pose_source = "base_link"
         self.assertTrue(self.launch(source="base_link")["ready"])
@@ -591,25 +527,6 @@ class Suite(unittest.TestCase):
             station.execute("x+", "fine", threading.Event())
         self.assertFalse(station.rest_ack)
 
-    def test_bench_release_accepts_terminal_or_unregistered_operation(self):
-        for state in ("done", "failed", "not_found"):
-            station = ls.Station(NS(_lock=threading.Lock()))
-            station.bench = True
-            station.owner = "motion:test"
-            station.operation = "test"
-            station.generation = "77"
-            station.manager = lambda action="status", value="": dict(
-                success=True,
-                value="0 generation=0 owner=none last_owner=motion:test last_release_generation=77 stop_state=held",
-            )
-            station.operation_state = lambda missing=None, state=state: dict(operation_id="test", state=state)
-            station.confirm_rest = lambda end: None
-            station.release()
-            self.assertFalse(station.fault)
-            self.assertTrue(station.rest_ack)
-            self.assertIsNone(station.owner)
-            self.assertIsNone(station.operation)
-
     def test_unsteady_intermediate_sample_blocks_stop_receipt(self):
         station = ls.Station(NS(_lock=threading.Lock(), samples={}))
         station.controller_state = lambda: dict(generation=0, owner="none")
@@ -628,23 +545,6 @@ class Suite(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "仍在移动"),
         ):
             station.confirm_rest(1.1)
-
-    def test_bench_stop_receipt_waits_for_settled_window(self):
-        station = ls.Station(NS(_lock=threading.Lock(), samples={}))
-        station.bench = True
-        station.controller_state = lambda: dict(generation=0, owner="none")
-        now = 1.0
-
-        def advance(_):
-            nonlocal now
-            now += 0.01
-            q = 0.005 if now > 1.015 else 0.0
-            station.b.samples = dict(arm=(now, (q,)))
-
-        station.b.pair_clock = None
-        station.b.joint_clocks = {}
-        with patch.object(ls, "time", NS(monotonic=lambda: now, sleep=advance)):
-            station.confirm_rest(1.2)
 
     def test_loss(self):
         self.interrupt("camera")
@@ -718,73 +618,11 @@ class Suite(unittest.TestCase):
         self.assertNotIn("x+", state["available"])
         self.assertEqual(self.robot.calls, [])
 
-    def test_bench_skips_acceptance_and_hand_timing(self):
-        self.robot.pose_source = "base_link"
-        state = self.launch(manual=True, cal=(None, None, ls.BLOCKERS), bench=True)
-        self.assertTrue(state["ready"], state)
-        self.assertTrue(state["enabled"], state)
-        self.assertTrue(state["no_auth"], state)
-        self.assertIn("x+", state["available"])
-        self.assertIn("thumb+", state["available"])
-        self.assertIn("hand_reset", state["available"])
-        self.assertNotIn("waist+", state["available"])
-        self.robot.h = np.array([1.478, 0.0555, 0.0227, 0.038])
-        time.sleep(0.04)
-        status, state = self.post("x+", state["seq"])
-        self.assertEqual(status, 200, state)
-        self.robot.h = np.array([1.1, 0.3, 0.3, 0.4])
-        time.sleep(0.04)
-        status, state = self.post("thumb-", state["seq"])
-        self.assertEqual(status, 200, state)
-        self.assertEqual(self.robot.calls, ["move", "hand"])
-        self.assertAlmostEqual(self.robot.h[0], 1.112)
-        status, state = self.post("hand_reset", state["seq"])
-        self.assertEqual(status, 200, state)
-        self.assertEqual(self.robot.calls, ["move", "hand", "hand"])
-        self.assertTrue(np.allclose(self.robot.h, [1.1590, 0.4028, 0.2826, 0.3470]))
-        status, state = self.post("disable", state["seq"])
-        self.assertEqual(status, 200, state)
-        self.assertFalse(state["enabled"])
-        status, state = self.post("enable", state["seq"])
-        self.assertEqual(status, 200, state)
-        self.assertTrue(state["enabled"])
-
-    def test_bench_clear_fault_rechecks_free_control_and_rest(self):
-        self.robot.pose_source = "base_link"
-        state = self.launch(manual=True, cal=(None, None, ls.BLOCKERS), bench=True)
-        self.assertTrue(state["ready"] and state["enabled"])
-        self.assertFalse(state["recoverable"])
-        self.s.executor.fault = True
-        state = self.call()[1]
-        self.assertTrue(state["recoverable"])
-        self.assertFalse(state["ready"])
-        self.assertEqual(state["stop_status"], "unconfirmed")
-        self.robot.owner, self.robot.generation = "other", "99"
-        status, state = self.post("clear_fault", state["seq"])
-        self.assertEqual(status, 409, state)
-        self.assertTrue(self.s.executor.fault)
-        self.robot.owner, self.robot.generation = "none", "0"
-        status, state = self.post("clear_fault", state["seq"])
-        self.assertEqual(status, 200, state)
-        self.assertFalse(self.s.executor.fault)
-        self.assertFalse(state["recoverable"])
-        self.assertTrue(state["ready"])
-        self.assertTrue(state["enabled"])
-        self.assertEqual(state["last"]["action"], "clear_fault")
-        self.assertTrue(state["last"]["ok"])
-
-    def test_clear_fault_is_bench_only(self):
-        seq = self.arm()
-        status, state = self.post("clear_fault", seq)
-        self.assertEqual(status, 403, state)
-        self.assertFalse(self.s.executor.fault)
-
     def test_nonfatal_step_error_keeps_page_usable(self):
-        self.robot.pose_source = "base_link"
-        state = self.launch(manual=True, cal=(None, None, ls.BLOCKERS), bench=True)
-        self.assertTrue(state["ready"] and state["enabled"])
-        with patch.object(ls.Station, "plan_bench", side_effect=ValueError("模拟规划错误")):
-            status, state = self.post("x+", state["seq"])
+        seq = self.arm()
+        with patch.object(ls.Station, "arm_move", side_effect=ValueError("模拟规划错误")):
+            status, state = self.post("x+", seq)
+        state = self.call()[1]
         self.assertEqual(status, 409, state)
         self.assertFalse(self.s.executor.fault)
         self.assertTrue(state["enabled"], state)
@@ -796,43 +634,14 @@ class Suite(unittest.TestCase):
         self.assertEqual(status, 200, state)
         self.assertEqual(self.robot.calls[-1], "move")
 
-    def test_bench_retries_short_motion_duration(self):
-        self.robot.pose_source = "base_link"
-        state = self.launch(manual=True, cal=(None, None, ls.BLOCKERS), bench=True)
+    def test_retries_short_motion_duration(self):
+        seq = self.arm()
         self.robot.durations.clear()
         self.robot.duration_fail_once = True
-        status, state = self.post("x+", state["seq"])
+        status, state = self.post("x+", seq)
         self.assertEqual(status, 200, state)
         self.assertEqual(self.robot.durations[:2], [800, 977])
         self.assertEqual(self.robot.calls.count("move"), 2)
-
-    def test_bench_second_page_takes_over(self):
-        self.robot.pose_source = "base_link"
-        state = self.launch(manual=True, cal=(None, None, ls.BLOCKERS), bench=True)
-        self.assertTrue(state["enabled"])
-        old_key, old_headers = self.key, dict(self.headers)
-        port = self.s.server_port
-        c = HTTPConnection("127.0.0.1", port, timeout=4)
-        headers = {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"}
-        c.request("GET", "/api/state", headers=headers)
-        r = c.getresponse()
-        data = json.loads(r.read())
-        cookie = r.getheader("Set-Cookie").split(";")[0]
-        c.close()
-        self.assertFalse(data["enabled"])
-        self.assertTrue(data["other_page"])
-        self.assertEqual(data["reason"], "其他页面正在使用")
-        self.key = data["session"]
-        self.headers = {"Cookie": cookie, "X-Panel-Session": self.key}
-        status, state = self.post("enable", data["seq"])
-        self.assertEqual(status, 200, state)
-        self.assertTrue(state["enabled"])
-        self.assertFalse(state["other_page"])
-        self.assertIn("接管", state["last"]["message"])
-        self.key, self.headers = old_key, old_headers
-        old_state = self.call()[1]
-        self.assertFalse(old_state["enabled"])
-        self.assertTrue(old_state["other_page"])
 
 
 if __name__ == "__main__":

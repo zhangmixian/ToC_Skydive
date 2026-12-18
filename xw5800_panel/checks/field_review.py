@@ -25,7 +25,7 @@ COMMON = "工位资产号、排他联锁记录和独立见证的原始记录"
 
 
 def capture(label: str) -> None:
-    # Read the existing preview. Querying its state cannot grant a new session motion authority.
+    # Read the existing unarmed live page. Querying its state cannot grant a new session motion authority.
     conn = HTTPConnection("127.0.0.1", 8766, timeout=1)
     headers = {}
     rows = []
@@ -49,14 +49,14 @@ def capture(label: str) -> None:
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / (label + datetime.now().strftime("-%Y%m%d-%H%M%S-%f.json"))
     with path.open("x") as out:
-        json.dump({"source": "preview-only", "label": label, "observations": rows}, out, allow_nan=False)
+        json.dump({"source": "unarmed-readonly", "label": label, "observations": rows}, out, allow_nan=False)
     print(f"仅预览记录 {path}")
     print("腰、膝角度", rows[-1]["torso"], "手指弧度", rows[-1]["hand_rad"])
 
 
 def main() -> None:
     os.umask(0o077)
-    p = argparse.ArgumentParser(description="8766 分组验收。仅读取本机文件或只读预览。")
+    p = argparse.ArgumentParser(description="8766 分组验收。仅读取本机文件或正式模式未授权只读状态。")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--capture", choices=("arm", "hand-open", "hand-closed"))
     mode.add_argument("--review", choices=tuple(NEED))

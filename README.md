@@ -19,7 +19,7 @@ chmod +x serve serve-live
 
 模拟页面可以测试鼠标点击、步进、左臂移动/转动、三指手按钮和停止回执，不会连接真实机器人。
 
-### 2. 实机只读预览 / bench 调试
+### 2. 正式模式（实机）
 
 实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）以及下面这些**未随仓库提交的实机运行资产**。从已有实机环境复制或使用本机已有目录，然后导出环境变量：
 
@@ -35,14 +35,13 @@ export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 ./serve-live --check
 ```
 
-`--check` 通过后，只在确认实机网络和物理急停后运行：
+`--check` 通过后，只在确认实机网络和物理急停后、并已备好现场验收资料后运行：
 
 ```bash
-./serve-live                              # 只读预览
-./serve-live --allow-steps --bench        # bench 调试，打开页面即可控制左臂和左手，无需终端授权
+./serve-live --allow-steps
 ```
 
-浏览器打开 <http://127.0.0.1:8766/>。页面只监听本机回环地址；从 Mac 访问时在 Mac 终端建立 SSH 转发：
+页面初始只读/锁定；在本机交互终端输入 `enable 八位会话前缀` 后才会在限定时间内使能。浏览器打开 <http://127.0.0.1:8766/>。页面只监听本机回环地址；从 Mac 访问时在 Mac 终端建立 SSH 转发：
 
 ```bash
 ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
@@ -74,9 +73,11 @@ python3 probe_env.py --json > env-$(hostname).json
 
 脚本会打印 OS/Python、ROS 2 Jazzy 关键文件、所有网卡及地址、到机器人的路由、面板资产路径和 `station_link()` 校验结果，不会探测机器人或修改网络。
 
+面板只有模拟模式（`./serve`）和正式模式（`./serve-live --allow-steps`）两个运行模式；没有 bench、只读预览或网页免授权模式。
+
 ## 目录
 
-- [`xw5800_panel/README.md`](xw5800_panel/README.md)：完整运行步骤、bench 行为、鼠标 AI 操作要点和离线测试；
+- [`xw5800_panel/README.md`](xw5800_panel/README.md)：完整运行步骤、正式模式授权、鼠标 AI 操作要点和离线测试；
 - [`xw5800_panel/LIVE.md`](xw5800_panel/LIVE.md)：吞吐节流、准入、授权、停止交还和网络/资产约束；
 - [`xw5800_panel/checks/ui.md`](xw5800_panel/checks/ui.md)：页面控件、状态与浏览器回归说明；
 - [`xw5800_panel/FIELD.md`](xw5800_panel/FIELD.md)、[`xw5800_panel/PROTOCOL.md`](xw5800_panel/PROTOCOL.md)：正式现场验收和记录要求；

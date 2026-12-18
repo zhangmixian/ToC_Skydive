@@ -112,8 +112,7 @@ def connect(provider):
             provider.reason = "锁定 · 初始化期间直连网卡或地址变化"
             return
         provider.link = link
-        if not provider.bench:
-            provider.start_pair_clock()
+        provider.start_pair_clock()
     except Exception as e:
         provider.close()
         provider.reason = f"只读初始化失败 {type(e).__name__}，未连接"

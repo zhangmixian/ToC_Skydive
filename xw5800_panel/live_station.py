@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import arm_time
 import hashlib
-import http.client
 import json
 import math
 import os
@@ -17,8 +16,8 @@ import time
 
 from field_evidence import HAND_TOPIC, MOVE, delta, review
 from live_backend import ARM_NAMES, BLOCKERS, check_status, verify_math
-from live_step import BENCH_MAX_JOINT_CHANGE_RAD, MAX_JOINT_CHANGE_RAD, Planner, Unconfirmed
-from panel import ARM, HAND, increment
+from live_step import MAX_JOINT_CHANGE_RAD, Planner, Unconfirmed
+from panel import ARM, HAND
 from panel_server import unique_keys
 from step_geometry import G3, HAND_MAX, require
 
@@ -28,8 +27,6 @@ STATUS = "/motion/status"
 OP = "/motion/operation"
 CONTROLLER = "/control/controller_state"
 NAMES = ("pose", "arm", "hand", "torso")
-ARM_GATEWAY = os.environ.get("XW5800_ARM_GATEWAY", "192.168.25.201:8767")
-HAND_RESET_POSITION = (1.1590, 0.4028, 0.2826, 0.3470)  # thumb, index tip, index base, middle
 
 
 def duration_retry_ms(message, current_ms):
@@ -38,132 +35,6 @@ def duration_retry_ms(message, current_ms):
         needed = math.ceil(float(match.group(1)) * 1000) + 150
         return min(max(needed, current_ms + 100), 600000)
     return min(max(current_ms * 2, 1000), 600000)
-
-
-GATEWAY_METHODS = {
-    STATUS: "motion/status",
-    MANAGER: "control/manager",
-    MOVE: "motion/cartesian_goal",
-    OP: "motion/operation",
-}
-
-
-class Gateway:
-    """Robot HTTP Gateway v2 client, matching Robot Viewer's control channel."""
-
-    def __init__(self, address=None):
-        host, sep, port = (address or ARM_GATEWAY).rpartition(":")
-        require(bool(host) and bool(sep) and port.isdecimal() and 0 < int(port) < 65536, "机械臂板网关地址无效")
-        self.host, self.port = host, int(port)
-        self.interfaces_cache = None
-        self.interfaces_at = 0.0
-
-    def call(self, method, params, *, timeout=8.0, retry_busy=False):
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, allow_nan=False)
-        attempts = 3 if retry_busy else 1
-        for attempt in range(attempts):
-            conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
-            try:
-                conn.request("POST", "/api/v2/rpc", body, {"Content-Type": "application/json"})
-                response = conn.getresponse()
-                raw, status = response.read(), response.status
-            finally:
-                conn.close()
-            if status == 503:
-                try:
-                    busy = json.loads(raw).get("error", {}).get("code") == "SERVER_BUSY"
-                except (ValueError, AttributeError):
-                    busy = False
-                if busy and attempt + 1 < attempts:
-                    time.sleep(0.3 * (attempt + 1))
-                    continue
-                raise RuntimeError("控制网关忙，稍后再试")
-            if status != 200:
-                raise RuntimeError(f"控制网关返回 {status}")
-            try:
-                data = json.loads(raw, object_pairs_hook=unique_keys)
-            except ValueError as exc:
-                raise RuntimeError("控制网关响应不是 JSON") from exc
-            require(
-                isinstance(data, dict) and data.get("jsonrpc") == "2.0" and data.get("id") == 1,
-                "控制网关响应与请求不匹配",
-            )
-            if "error" in data:
-                error = data["error"]
-                message = error.get("message") if isinstance(error, dict) else error
-                raise RuntimeError(str(message or "控制网关错误"))
-            require("result" in data, "控制网关缺少 result")
-            return data["result"]
-        raise RuntimeError("控制网关忙，稍后再试")
-
-    def _motion_error(self, method, result):
-        reason = result.get("reason") if isinstance(result, dict) else ""
-        value = result.get("value") if isinstance(result, dict) else None
-        message = ""
-        if isinstance(value, str) and value:
-            try:
-                item = json.loads(value, object_pairs_hook=unique_keys)
-            except ValueError:
-                item = None
-            if isinstance(item, dict):
-                message = str(item.get("message") or item.get("error") or "")
-            else:
-                message = value[:120]
-        return f"{method}: {reason or '拒绝'}" + (f" · {message}" if message else "")
-
-    def motion(self, method, request, *, read=False):
-        result = self.call(
-            method,
-            {"value": json.dumps(request, allow_nan=False)},
-            timeout=8.0,
-            retry_busy=read,
-        )
-        if not isinstance(result, dict) or result.get("success") is not True:
-            raise RuntimeError(self._motion_error(method, result))
-        value = result.get("value")
-        if not isinstance(value, str) or not value:
-            raise RuntimeError(f"{method}: 缺少回复内容")
-        try:
-            payload = json.loads(value, object_pairs_hook=unique_keys)
-        except ValueError as exc:
-            raise RuntimeError(f"{method}: 回复不是 JSON") from exc
-        require(isinstance(payload, dict), f"{method}: 回复格式不符")
-        return payload
-
-    def manager(self, action, value):
-        read = action in ("status", "joint_limits")
-        result = self.call(
-            "control/manager",
-            {"action": action, "value": value},
-            timeout=8.0,
-            retry_busy=read,
-        )
-        require(isinstance(result, dict), "Control 网关回复格式不符")
-        return result
-
-    def available(self, method):
-        now = time.monotonic()
-        if self.interfaces_cache is None or now - self.interfaces_at > 2.0:
-            conn = http.client.HTTPConnection(self.host, self.port, timeout=5.0)
-            try:
-                conn.request("GET", "/api/v2/interfaces")
-                response = conn.getresponse()
-                raw, status = response.read(), response.status
-            finally:
-                conn.close()
-            require(status == 200, f"控制网关接口清单返回 {status}")
-            try:
-                data = json.loads(raw, object_pairs_hook=unique_keys)
-            except ValueError as exc:
-                raise RuntimeError("控制网关接口清单不是 JSON") from exc
-            require(isinstance(data, dict) and isinstance(data.get("interfaces"), list), "控制网关接口清单格式不符")
-            self.interfaces_cache = {
-                item["name"]: item.get("available") is True
-                for item in data["interfaces"]
-                if isinstance(item, dict) and item.get("type") == "dds_rpc" and isinstance(item.get("name"), str)
-            }
-            self.interfaces_at = now
-        return self.interfaces_cache.get(method) is True
 
 
 @dataclass(frozen=True)
@@ -304,11 +175,11 @@ def fields(body):
     return dict(pairs)
 
 
-def free(motion, control, *, bench=False):
+def free(motion, control):
     current = motion.get("current")
     if current == {}:
         motion = motion | {"current": None}
-    check_status(motion, control, allow_failed=bench)
+    check_status(motion, control, allow_failed=True)
     require((motion.get("takeover") or {}).get("phase") == "idle", "缺少交接空闲确认")
 
 
@@ -337,10 +208,9 @@ def stroke_match(motion, strokes):
 
 
 class Station:
-    def __init__(self, bridge, *, bench=False):
+    def __init__(self, bridge):
         self.b = bridge
-        self.bench = bench
-        self.joint_limit = BENCH_MAX_JOINT_CHANGE_RAD if bench else MAX_JOINT_CHANGE_RAD
+        self.joint_limit = MAX_JOINT_CHANGE_RAD
         self.lock = threading.Lock()
         self.fault = False
         self.rest_ack = False
@@ -358,23 +228,14 @@ class Station:
         self.hand_type = None
         self.last_ns = 0
         self.released = None
-        self.gateway = None
-        self.contract_cache = None
-        self.bench_strokes = None
 
     def start(self):
         try:
-            if self.bench:
-                self.reviewed = None
-                basis, strokes = (0.0, 0.0, 0.0, 1.0), None
-                self.blocked = {}
-                self.approval = None
-            else:
-                self.reviewed = calibration()
-                basis, strokes, self.blocked, self.approval, self.b.pose_source = self.reviewed
-                if basis is None and strokes is None:
-                    self.report = (0.0, [], self.blocked, "未登记本站运动保护和停稳验收")
-                    return
+            self.reviewed = calibration()
+            basis, strokes, self.blocked, self.approval, self.b.pose_source = self.reviewed
+            if basis is None and strokes is None:
+                self.report = (0.0, [], self.blocked, "未登记本站运动保护和停稳验收")
+                return
             verify_math()
             self.plan = Planner(basis, strokes)
             self.setup()
@@ -391,14 +252,11 @@ class Station:
 
         self.hand_type = JointState
         node = self.b.node
-        if self.bench:
-            self.gateway = Gateway()
-        else:
-            from discover.srv import MotionControl
+        from discover.srv import MotionControl
 
-            self.request = MotionControl.Request
-            self.clients = {key: node.create_client(MotionControl, key) for key in (STATUS, MANAGER, MOVE, OP)}
-            require(all(c.srv_name == k for k, c in self.clients.items()), "服务重映射")
+        self.request = MotionControl.Request
+        self.clients = {key: node.create_client(MotionControl, key) for key in (STATUS, MANAGER, MOVE, OP)}
+        require(all(c.srv_name == k for k, c in self.clients.items()), "服务重映射")
         self.reader = node.create_subscription(String, CONTROLLER, self.observe, qos_profile_sensor_data)
         require(self.reader.topic_name == CONTROLLER, "控制器反馈被重映射")
 
@@ -434,13 +292,6 @@ class Station:
 
     def rpc(self, name, args):
         self.network()
-        if self.bench:
-            method = GATEWAY_METHODS.get(name)
-            require(method is not None, "未知服务 " + str(name))
-            require(self.gateway.available(method), "服务缺失或不可用 " + name)
-            if name == MANAGER:
-                return self.gateway.manager(args["action"], args["value"])
-            return self.gateway.motion(method, args, read=name in (STATUS, OP))
         c = self.clients[name]
         require(self.present(name), "服务缺失或不唯一 " + name)
         req = self.request()
@@ -459,9 +310,6 @@ class Station:
         return data
 
     def present(self, name):
-        if self.bench:
-            method = GATEWAY_METHODS.get(name)
-            return method is not None and self.gateway.available(method)
         return self.clients[name].service_is_ready() and self.b.node.count_services(name) == 1
 
     def manager(self, action="status", value=""):
@@ -472,8 +320,6 @@ class Station:
 
     def checked_rows(self):
         b = self.b
-        if self.bench:
-            return b.samples.copy()
         if b.pair_clock is not None:
             info, pair = b.pair_clock.snapshot(arm_time.raw_ns(), time.time_ns())
             require(pair is not None, "左臂校时 " + info["reason"])
@@ -492,35 +338,27 @@ class Station:
             pose_frame = b.frames.get("pose")
             errors = b.errors.copy()
         now = time.monotonic()
-        required = ("pose", "arm") if self.bench else NAMES
+        required = NAMES
         for key in required:
             require(key in rows and 0 <= now - rows[key][0] <= 0.25, key + " " + errors.get(key, "反馈缺失或过期"))
         require(abs(rows["pose"][0] - rows["arm"][0]) <= 0.03, "末端与关节时间差过大")
-        if self.bench:
-            require(pose_frame in ("base_link", "left_base_link"), "末端坐标系未经运动核验")
-        else:
-            require(pose_frame == b.pose_source, "末端坐标系未经运动核验")
+        require(pose_frame == b.pose_source, "末端坐标系未经运动核验")
         # Both allowed wire labels must match the pinned left-arm chain and tool.
         np = self.plan.np
         t = self.plan.jb.fk(rows["arm"][1])
         ep, er = self.plan.pm.distance(rows["pose"][1], np.r_[t[:3, 3], self.plan.pm.R_to_quat(t[:3, :3])])
         require(ep <= 0.001 and er <= math.radians(0.3), "左臂基座与实测工具点不符")
-        if not self.bench:
-            require(frame == "gen:0", "腰膝代号非空闲或未知")
-            for key in ("torso", "arm", "hand") if stationary else ("torso",):
-                require(
-                    key in prev
-                    and 0 < rows[key][0] - prev[key][0] <= 0.15
-                    and delta(prev[key][1], rows[key][1]) <= 0.002,
-                    "未确认静止 " + key,
-                )
+        require(frame == "gen:0", "腰膝代号非空闲或未知")
+        for key in ("torso", "arm", "hand") if stationary else ("torso",):
+            require(
+                key in prev
+                and 0 < rows[key][0] - prev[key][0] <= 0.15
+                and delta(prev[key][1], rows[key][1]) <= 0.002,
+                "未确认静止 " + key,
+            )
         require(all(b.latest_frame(v) is not None for v in ("head", "wrist")), "两路画面未就绪")
-        if self.bench:
-            hand_row = rows.get("hand")
-            hand = tuple(hand_row[1]) if hand_row is not None and 0 <= now - hand_row[0] <= 0.25 else (0.0, 0.0, 0.0, 0.0)
-        else:
-            hand = rows["hand"][1]
-        torso = (0.0, 0.0) if self.bench else rows["torso"][1]
+        hand = rows["hand"][1]
+        torso = rows["torso"][1]
         return dict(
             names=ARM_NAMES,
             hand_names=G3,
@@ -538,46 +376,18 @@ class Station:
         require(row is not None and 0 <= time.monotonic() - row[0] < 0.2, "控制器反馈缺失或过期")
         return row[1]
 
-    def bench_hand_config(self, motion):
-        import hand_model
-
-        entry = (motion.get("hand_tune") or {}).get("grip_hand", {}).get("left")
-        require(isinstance(entry, dict), "Motion 缺少左手开闭配置")
-        strokes = []
-        for name in ("open_position", "closed_position"):
-            raw = entry.get(name)
-            require(
-                isinstance(raw, list)
-                and len(raw) == 4
-                and all(type(x) in (int, float) and math.isfinite(x) for x in raw),
-                "Motion 左手配置无效",
-            )
-            slots = tuple(float(x) for x in hand_model.grip_to_slots(raw))
-            require(all(0 <= x <= hi for x, hi in zip(slots, HAND_MAX, strict=True)), "Motion 左手配置超限")
-            strokes.append(slots)
-        for op, cl in zip(*strokes, strict=True):
-            require(abs(op - cl) > 0.02, "Motion 左手开闭配置重合")
-        return tuple(strokes)
-
     def inspect(self):
         self.network()
         began = time.monotonic()
         status = self.controller_state()
         m = self.rpc(STATUS, {})
         control = self.manager()
-        free(m, control, bench=self.bench)
+        free(m, control)
         self.released = fields(control).get("last_release_generation")
         require(standby(status, self.released), "控制器不空闲或交还代号不符")
-        if not self.bench:
-            self.approval.check_status(m, control)
-        if self.bench and self.contract_cache and time.monotonic() - self.contract_cache[0] < 5.0:
-            contract = self.contract_cache[1]
-        else:
-            contract = json.loads(self.manager("joint_limits")["value"], object_pairs_hook=unique_keys)
-            if self.bench:
-                self.contract_cache = (time.monotonic(), contract)
-        if not self.bench:
-            require(contract["version"] == self.approval.contract, "在线限位与验收合同不符")
+        self.approval.check_status(m, control)
+        contract = json.loads(self.manager("joint_limits")["value"], object_pairs_hook=unique_keys)
+        require(contract["version"] == self.approval.contract, "在线限位与验收合同不符")
         limits = contract["joints"]
         by_name = {r["name"]: r for r in limits}
         require(len(by_name) == len(limits), "限位重复")
@@ -588,9 +398,8 @@ class Station:
         available = []
         if self.plan.basis is not None:
             try:
-                if not self.bench:
-                    self.approval.check_posture(sample["torso"])
-                    self.approval.check_collision(m)
+                self.approval.check_posture(sample["torso"])
+                self.approval.check_collision(m)
                 require(self.present(MOVE) and self.present(OP), "缺少唯一 Motion 规划或操作回执服务")
                 available.extend(axis + sign for axis in ARM for sign in "+-")
             except (ValueError, KeyError, TypeError) as exc:
@@ -612,23 +421,6 @@ class Station:
                 available.extend(axis + sign for axis in (*HAND, "grip") for sign in "+-")
             except (ValueError, KeyError, TypeError) as exc:
                 blocked["hand"] = str(exc) if type(exc) is ValueError else "缺少现场 G3 握持配置或限位"
-        elif self.bench:
-            try:
-                require(self.gateway.available("motion/hand_jog"), "缺少 Motion 手部点动接口")
-                with self.b._lock:
-                    hand_row = self.b.samples.get("hand")
-                require(
-                    hand_row is not None and 0 <= time.monotonic() - hand_row[0] <= 0.25,
-                    "左手反馈缺失或过期",
-                )
-                for q, hi in zip(sample["hand"], HAND_MAX, strict=True):
-                    require(math.isfinite(q) and 0 <= q <= hi, "手指反馈超限")
-                self.bench_strokes = self.bench_hand_config(m)
-                available.extend(axis + sign for axis in (*HAND, "grip") for sign in "+-")
-                available.append("hand_reset")
-            except (ValueError, KeyError, TypeError) as exc:
-                self.bench_strokes = None
-                blocked["hand"] = str(exc) if type(exc) is ValueError else "缺少 Motion 左手配置或接口"
         require(time.monotonic() - began < 0.22, "状态应答过慢")
         return (began, available, blocked, "单步条件已核实" if available else "；".join(blocked.values())), sample
 
@@ -646,9 +438,7 @@ class Station:
                     self.report = (0.0, [], self.blocked, reason)
                 finally:
                     self.lock.release()
-            self.stop.wait(
-                (1.0 if self.report[1] else 0.15) if self.bench else 0.10
-            )
+            self.stop.wait(0.10)
 
     def decorate(self, s):
         stamp, axes, blocked, why = self.report
@@ -656,7 +446,7 @@ class Station:
         s["reason"] = why
         if not axes:
             return
-        if not 0 <= time.monotonic() - stamp <= (2.0 if self.bench else 0.35):
+        if not 0 <= time.monotonic() - stamp <= 0.35:
             s["reason"] = "准入回执过期"
             return
         try:
@@ -669,7 +459,7 @@ class Station:
         except (ValueError, KeyError, RuntimeError, OSError) as exc:
             s["reason"] = str(exc)
             return
-        if not self.bench and self.plan.basis is not None and "arm" not in blocked:
+        if self.plan.basis is not None and "arm" not in blocked:
             try:
                 self.approval.check_posture(row["torso"])
             except ValueError as exc:
@@ -693,26 +483,22 @@ class Station:
         self.rest_ack = False
         require(self.lock.acquire(timeout=0.12), "准入检查忙")
         self.cancel = cancel
-        self.deadline = time.monotonic() + (22.0 if self.bench else 1.75)
+        self.deadline = time.monotonic() + 1.75
         self.clock = time.time() - time.monotonic()
         try:
             require(not self.fault and self.owner is None, "交还未确认")
             self.check()
             # Revalidate the original records before each command, outside the tracking loop.
-            if not self.bench:
-                require(calibration() == self.reviewed, "验收记录改变，须重新核验并重启面板")
+            require(calibration() == self.reviewed, "验收记录改变，须重新核验并重启面板")
             self.check()
             self.report, start = self.inspect()
             require(action in self.report[1], "轴已锁定")
-            if self.bench:
-                q, goal, h, hand, pose = self.plan_bench(start, action, step)
-            else:
-                q, goal, h, hand, pose = self.plan.plan(start, action, step)
+            q, goal, h, hand, pose = self.plan.plan(start, action, step)
             self.check()
             current = self.feedback(True)
             require(
                 delta(current["q"], q) < 0.001
-                and ((self.bench and hand is None) or delta(current["hand"], h) < 0.002)
+                and delta(current["hand"], h) < 0.002
                 and time.monotonic() - start["stamp"] <= 0.25,
                 "规划期间起点改变",
             )
@@ -745,91 +531,29 @@ class Station:
         self.plan.validate(sample["q"], sample["bounds"])
         require(delta(sample["torso"], self.initial["torso"]) < 0.003, "腰膝移动")
         goal, hand, _ = self.goals
-        if not self.bench:
-            if hand is None:
-                self.approval.check_posture(sample["torso"])
-            else:
-                self.approval.check_hand(sample["hand"])
-        if self.bench:
-            # Motion solves its own IK within max_joint_change_rad; a redundant solution may differ from local IK.
-            lower = self.initial["q"] - (self.joint_limit + 0.015)
-            upper = self.initial["q"] + (self.joint_limit + 0.015)
+        if hand is None:
+            self.approval.check_posture(sample["torso"])
         else:
-            lower = self.plan.np.minimum(self.initial["q"], goal) - 0.008
-            upper = self.plan.np.maximum(self.initial["q"], goal) + 0.008
+            self.approval.check_hand(sample["hand"])
+        lower = self.plan.np.minimum(self.initial["q"], goal) - 0.008
+        upper = self.plan.np.maximum(self.initial["q"], goal) + 0.008
         require((lower <= sample["q"]).all() and (sample["q"] <= upper).all(), "关节偏离单步范围")
-        if hand is not None or not self.bench:
-            target = hand if hand is not None else self.initial["hand"]
-            margin = 0.03 if self.bench else 0.01
-            for a, b, c in zip(self.initial["hand"], target, sample["hand"], strict=True):
-                require(min(a, b) - margin <= c <= max(a, b) + margin, "手指偏离单步范围")
+        target = hand if hand is not None else self.initial["hand"]
+        for a, b, c in zip(self.initial["hand"], target, sample["hand"], strict=True):
+            require(min(a, b) - 0.01 <= c <= max(a, b) + 0.01, "手指偏离单步范围")
         self.report = (time.monotonic(), *self.report[1:])
         return sample
-
-    def plan_bench(self, start, action, step):
-        require(self.bench_strokes is not None, "缺少 Motion 左手开闭配置")
-        np = self.plan.np
-        q = np.asarray(start["q"], dtype=float)
-        h = np.asarray(start["hand"], dtype=float)
-        pose = np.asarray(start["pose"], dtype=float)
-        require(h.shape == (4,) and np.isfinite(h).all(), "左手反馈无效")
-        if action == "hand_reset":
-            target = np.asarray(HAND_RESET_POSITION, dtype=float)
-            require(float(np.max(np.abs(target - h))) > 1e-4, "已在手部复位位置")
-            return q, q, h, target, pose
-        axis, delta = increment(action, step)
-        if axis not in HAND and axis != "grip":
-            return self.plan.plan(start, action, step, bench=True, max_change=self.joint_limit)
-        indices = range(4) if axis == "grip" else (HAND.index(axis),)
-        target = h.copy()
-        for i in indices:
-            opened, closed = self.bench_strokes[0][i], self.bench_strokes[1][i]
-            span = closed - opened
-            position = (float(h[i]) - opened) / span
-            direction = 1 if delta > 0 else -1
-            if (direction > 0 and position >= 1 - 1e-3) or (direction < 0 and position <= 1e-3):
-                continue
-            position = min(1.0, max(0.0, position + direction * abs(delta) / 100.0))
-            target[i] = opened + span * position
-        require(float(np.max(np.abs(target - h))) > 1e-4, "已到手指限位或无需移动")
-        return q, q, h, target, pose
 
     def arrived(self, sample):
         goal, hand, pose = self.goals
         ep, er = self.plan.pm.distance(sample["pose"], pose)
-        q_tol, ep_tol, er_tol = (0.01, 0.002, 0.5) if self.bench else (0.005, 0.0006, 0.3)
-        q_far = (
-            (self.plan.np.abs(sample["q"] - self.initial["q"]) > self.joint_limit + 0.015).any()
-            if self.bench
-            else delta(sample["q"], goal) > q_tol
-        )
-        if q_far or ep > ep_tol or er > math.radians(er_tol):
+        if delta(sample["q"], goal) > 0.005 or ep > 0.0006 or er > math.radians(0.3):
             return False
         if hand is not None:
             for index, (initial, actual, target) in enumerate(zip(self.initial["hand"], sample["hand"], hand, strict=True)):
                 change = target - initial
-                if not self.bench:
-                    tolerance = min(0.008, abs(change) * 0.35) if abs(change) >= 1e-9 else 0.008
-                    if abs(actual - target) > tolerance:
-                        return False
-                    continue
-                if abs(change) < 1e-9:
-                    if abs(actual - target) > 0.012:
-                        return False
-                    continue
-                tolerance = max(0.004, min(0.012, abs(change) * 0.35))
-                if abs(actual - target) <= tolerance:
-                    continue
-                if hand is not None and not self.bench:
-                    pass
-                opened, closed = self.bench_strokes[0][index], self.bench_strokes[1][index]
-                if abs(target - opened) <= 1e-6:
-                    if abs(actual - target) <= 0.03 or (actual - opened) * (closed - opened) <= 0:
-                        continue
-                elif abs(target - closed) <= 1e-6:
-                    if abs(actual - target) <= 0.03 or (actual - closed) * (opened - closed) <= 0:
-                        continue
-                if (actual - initial) * change < 0.65 * change * change:
+                tolerance = min(0.008, abs(change) * 0.35) if abs(change) >= 1e-9 else 0.008
+                if abs(actual - target) > tolerance:
                     return False
         return True
 
@@ -866,15 +590,8 @@ class Station:
         self.generation = f["generation"]
         return ctrl
 
-    def operation_state(self, missing=None):
-        try:
-            detail = self.rpc(OP, {"operation_id": self.operation})
-        except RuntimeError as exc:
-            if self.bench and "operation_not_found" in str(exc):
-                if missing is not None:
-                    return {"operation_id": self.operation, "state": missing}
-                return {"operation_id": self.operation, "state": "accepted"}
-            raise
+    def operation_state(self):
+        detail = self.rpc(OP, {"operation_id": self.operation})
         require(detail["operation_id"] == self.operation, "操作回执错配")
         return detail
 
@@ -885,15 +602,14 @@ class Station:
             current = m["current"]
             require(current["operation_id"] == self.operation and not current.get("taken_over"), "操作已被接管")
         ctl = self.actual()
-        if not self.bench:
-            self.approval.check_status(m, ctl)
-            if self.operation:
-                self.approval.check_collision(m)
+        self.approval.check_status(m, ctl)
+        if self.operation:
+            self.approval.check_collision(m)
         status = self.controller_state()
         require(
             status["owner"] == self.owner
             and str(status["generation"]) == self.generation
-            and (self.bench or status["rejected"] == 0),
+            and status["rejected"] == 0,
             "控制器反馈不符",
         )
         # Validate live fault and homing flags even while we hold the generation.
@@ -904,15 +620,14 @@ class Station:
             f["readiness"] == "ready" and all(f.get(k, "0") in ("0", "false", "none", "-") for k in ("fault", "estop")),
             "控制器故障",
         )
-        if not self.bench:
-            import hand_model
+        import hand_model
 
-            require(not hand_model.hand_unavailable(ctl["value"], "left"), "手部状态异常")
+        require(not hand_model.hand_unavailable(ctl["value"], "left"), "手部状态异常")
         return status
 
     def confirm_rest(self, end):
         # Cancellation cannot depend on a working camera. It still needs measured rest after the held receipt.
-        keys = ("arm",) if self.bench else ("arm", "hand")
+        keys = ("arm", "hand")
         began = time.monotonic()
         anchor = None
         while time.monotonic() < end:
@@ -925,15 +640,12 @@ class Station:
                 if anchor is None:
                     anchor = rows
                 else:
-                    moved = delta(rows["arm"][1], anchor["arm"][1]) > 0.001 or (
-                        not self.bench and delta(rows["hand"][1], anchor["hand"][1]) > 0.002
+                    moved = (
+                        delta(rows["arm"][1], anchor["arm"][1]) > 0.001
+                        or delta(rows["hand"][1], anchor["hand"][1]) > 0.002
                     )
                     if moved:
-                        if not self.bench:
-                            raise ValueError("交还后仍在移动")
-                        # Bench release can have a short brake/settling transient; restart the
-                        # continuous-rest window instead of locking on the first moving sample.
-                        anchor = rows
+                        raise ValueError("交还后仍在移动")
                     elif all(rows[k][0] - anchor[k][0] >= 0.04 for k in keys):
                         return
             elif anchor is not None:
@@ -941,53 +653,7 @@ class Station:
             time.sleep(0.01)
         raise TimeoutError("交还后静止未确认")
 
-    def clear_fault(self):
-        """Re-verify a bench session after a panel-side lock, then clear its local fault latch."""
-        require(self.bench, "仅 bench 模式可清除异常")
-        require(self.fault, "当前没有异常锁定")
-        require(not self.lock.locked(), "准入检查忙")
-        self.network()
-        motion = self.rpc(STATUS, {})
-        control = self.manager()
-        free(motion, control, bench=True)
-        f = fields(control)
-        require(
-            f.get("generation") == "0"
-            and f.get("owner") in ("none", "-")
-            and f.get("stop_state") == "held",
-            "控制尚未空闲或未保持",
-        )
-        require(self.lock.acquire(timeout=0.12), "准入检查忙")
-        try:
-            self.released = f.get("last_release_generation") or self.released
-            self.confirm_rest(time.monotonic() + 0.8)
-            control = self.manager()
-            motion = self.rpc(STATUS, {})
-            free(motion, control, bench=True)
-            f = fields(control)
-            require(
-                f.get("generation") == "0"
-                and f.get("owner") in ("none", "-")
-                and f.get("stop_state") == "held",
-                "清除期间控制权或保持状态变化",
-            )
-            self.owner = None
-            self.operation = None
-            self.generation = None
-            self.rest_ack = False
-            self.fault = False
-            self.report = (0.0, [], self.blocked, "异常已清除，正在重新核验")
-            try:
-                self.report, _ = self.inspect()
-            except Exception as exc:
-                self.report = (0.0, [], self.blocked, "异常已清除，准入待复核：" + (str(exc) or type(exc).__name__))
-            return self.report[1]
-        finally:
-            self.lock.release()
-
     def release(self, normal=False):
-        if self.bench:
-            return self.release_bench(normal)
         try:
             if not normal:
                 if self.operation:
@@ -1003,7 +669,7 @@ class Station:
                 self.actual()
                 reply = self.manager("stop", self.generation)
                 require(reply["value"] in ("braking", "adopted"), "停止未接纳")
-            end = time.monotonic() + (1.5 if self.bench else 0.55)
+            end = time.monotonic() + 0.55
             while time.monotonic() < end:
                 f = fields(self.manager())
                 if f["generation"] == "0" and f["owner"] in ("none", "-") and f["stop_state"] == "held":
@@ -1015,123 +681,20 @@ class Station:
                         self.owner = self.generation = self.operation = None
                         return
                 require(f["generation"] in ("0", self.generation), "交还时代号改变")
-                time.sleep(0.10 if self.bench else 0.02)
+                time.sleep(0.02)
             raise TimeoutError("未确认保持")
         except Exception as exc:
             self.fault = True
             raise Unconfirmed("停止或交还不明") from exc
-
-    def release_bench(self, normal=False):
-        try:
-            end = time.monotonic() + 1.5
-            stop_sent = normal
-            while time.monotonic() < end:
-                f = fields(self.manager())
-                state = None
-                if self.operation:
-                    state = self.operation_state(missing="not_found")["state"]
-                free = f["generation"] == "0" and f["owner"] in ("none", "-") and f["stop_state"] == "held"
-                if free and (not self.operation or state in ("done", "failed", "not_found")):
-                    self.released = f.get("last_release_generation") or self.released
-                    self.confirm_rest(time.monotonic() + 1.0)
-                    self.rest_ack = True
-                    self.owner = self.generation = self.operation = None
-                    return
-                if not normal and not stop_sent and self.operation:
-                    if f["owner"] == self.owner and str(f["generation"]).isdecimal() and int(f["generation"]) > 0:
-                        if self.generation is None:
-                            self.generation = f["generation"]
-                        reply = self.manager("stop", self.generation)
-                        require(reply["value"] in ("braking", "adopted"), "停止未接纳")
-                        stop_sent = True
-                    elif f["owner"] not in ("none", "-", self.owner):
-                        require(state in ("done", "failed", "not_found"), "本操作已失去控制权")
-                elif normal:
-                    require(f["owner"] in ("none", "-", self.owner), "交还时所有者变化")
-                    if self.generation is not None:
-                        require(f["generation"] in ("0", self.generation), "交还时代号改变")
-                time.sleep(0.05)
-            raise TimeoutError("未确认保持")
-        except Exception as exc:
-            self.fault = True
-            raise Unconfirmed("停止或交还不明") from exc
-
-    def release_bench_hand(self):
-        try:
-            end = time.monotonic() + 1.5
-            stop_sent = False
-            while time.monotonic() < end:
-                f = fields(self.manager())
-                state = self.operation_state(missing="not_found")["state"] if self.operation else None
-                free = f["generation"] == "0" and f["owner"] in ("none", "-") and f["stop_state"] == "held"
-                if free and (not self.operation or state in ("done", "failed", "not_found")):
-                    self.released = f.get("last_release_generation") or self.released
-                    self.confirm_rest(time.monotonic() + 1.0)
-                    self.rest_ack = True
-                    self.owner = self.generation = self.operation = None
-                    return
-                if not stop_sent:
-                    try:
-                        self.gateway.motion(
-                            "motion/stop",
-                            dict(request_id="panel-hand-stop-" + secrets.token_hex(8), client="openpi:panel"),
-                        )
-                    except Exception:
-                        pass
-                    stop_sent = True
-                if f["owner"] not in ("none", "-") and f["owner"] != self.owner:
-                    require(False, "交还时出现其他控制者")
-                if f["owner"] == self.owner and str(f["generation"]).isdecimal() and int(f["generation"]) > 0:
-                    self.generation = f["generation"]
-                time.sleep(0.05)
-            raise TimeoutError("手部交还未确认")
-        except Exception as exc:
-            self.fault = True
-            raise Unconfirmed("手部停止或交还不明") from exc
-
-    def bench_hand_move(self, hand):
-        self.deadline = min(self.deadline, time.monotonic() + 5.0)
-        operation = "panel-hand-" + secrets.token_hex(10)
-        request = dict(request_id=operation, side="left", target=[float(x) for x in hand])
-        sample = self.preflight()
-        require(
-            delta(sample["hand"], self.initial["hand"]) < 0.002 and delta(sample["q"], self.initial["q"]) < 0.001,
-            "手指起点改变",
-        )
-        self.check()
-        self.operation = operation
-        self.owner = "hand_jog:" + operation
-        try:
-            self.gateway.motion("motion/hand_jog", request, read=False)
-            while True:
-                self.check()
-                detail = self.operation_state(missing="accepted")
-                state = detail.get("state")
-                if state in ("done", "failed"):
-                    require(
-                        state == "done"
-                        and (
-                            detail.get("result") == "succeeded"
-                            or detail.get("code") in ("reached", "reached_coarse")
-                        ),
-                        "手部动作未成功：" + str(detail.get("message") or detail.get("code") or state),
-                    )
-                    break
-                require(state in ("accepted", "in_progress", "pending"), "未知手部状态")
-                self.cancel.wait(0.05)
-            self.settled()
-        finally:
-            self.release_bench_hand()
 
     def preflight(self):
         motion, control = self.rpc(STATUS, {}), self.manager()
-        free(motion, control, bench=self.bench)
-        if not self.bench:
-            self.approval.check_status(motion, control)
-            if self.goals[1] is None:
-                self.approval.check_collision(motion)
-            else:
-                stroke_match(motion, self.plan.strokes)
+        free(motion, control)
+        self.approval.check_status(motion, control)
+        if self.goals[1] is None:
+            self.approval.check_collision(motion)
+        else:
+            stroke_match(motion, self.plan.strokes)
         return self.feedback(True)
 
     def arm_move(self, pose):
@@ -1156,8 +719,7 @@ class Station:
                 "轨迹起点变化",
             )
             self.check()
-            if not self.bench:
-                self.approval.check_posture(sample["torso"])
+            self.approval.check_posture(sample["torso"])
             self.operation = operation
             self.owner = "motion:" + operation
             complete = False
@@ -1167,20 +729,14 @@ class Station:
                 require(
                     reply["operation_id"] == operation and reply["state"] in ("accepted", "in_progress"), "Motion 未确认"
                 )
-                last_poll = 0.0
                 while True:
                     self.tracking()
-                    if self.bench and time.monotonic() - last_poll < 0.2:
-                        self.cancel.wait(0.025)
-                        continue
-                    last_poll = time.monotonic()
                     detail = self.operation_state()
                     if detail["state"] in ("done", "failed"):
                         complete = True
                         why = detail.get("message") or detail.get("code") or detail.get("result") or detail["state"]
                         if (
-                            self.bench
-                            and attempt < 2
+                            attempt < 2
                             and detail["state"] == "failed"
                             and (
                                 detail.get("code") == "duration_infeasible"
@@ -1192,10 +748,7 @@ class Station:
                         require(
                             self.generation
                             and detail["state"] == "done"
-                            and (
-                                detail["code"] in (("reached", "reached_coarse") if self.bench else ("reached",))
-                                or (self.bench and detail.get("result") == "succeeded")
-                            ),
+                            and detail["code"] == "reached",
                             f"未精确到位或控制代号未知：{why}",
                         )
                         return
@@ -1211,9 +764,6 @@ class Station:
             attempt += 1
 
     def hand_move(self, hand):
-        if self.bench:
-            self.bench_hand_move(hand)
-            return
         # SideHand on the per-side stack: Control's hold interpolation enforces speed and acceleration.
         if self.publisher is None:
             from rclpy.qos import QoSProfile, ReliabilityPolicy

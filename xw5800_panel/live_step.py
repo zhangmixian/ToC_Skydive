@@ -13,7 +13,6 @@ from panel import ARM, HAND, increment
 from step_geometry import G3, HAND_MAX, check_arm_joints, _mul, _unit, _rpy, require
 
 MAX_JOINT_CHANGE_RAD = 0.5
-BENCH_MAX_JOINT_CHANGE_RAD = 0.8
 MOTION_JOINT_MARGIN_RAD = 0.02
 
 
@@ -61,7 +60,7 @@ class Planner:
         )
         return lo, hi
 
-    def plan(self, feedback, action, step, *, bench=False, max_change=MAX_JOINT_CHANGE_RAD):
+    def plan(self, feedback, action, step, *, max_change=MAX_JOINT_CHANGE_RAD):
         np = self.np
         axis, delta = increment(action, step)
         require(feedback["names"] == ARM_NAMES and feedback["hand_names"] == G3, "实测名称或槽序不符")
@@ -69,13 +68,10 @@ class Planner:
         bounds = feedback["bounds"]
         lo, hi = self.validate(q, bounds)
         h = np.asarray(feedback["hand"], dtype=float)
-        if bench:
-            require(h.shape == (4,) and np.isfinite(h).all(), "左手反馈无效")
-        else:
-            require(
-                h.shape == (4,) and np.isfinite(h).all() and np.all(h >= 0) and np.all(h <= np.array(HAND_MAX) - 0.02),
-                "左手超限",
-            )
+        require(
+            h.shape == (4,) and np.isfinite(h).all() and np.all(h >= 0) and np.all(h <= np.array(HAND_MAX) - 0.02),
+            "左手超限",
+        )
         pose = np.array(feedback["pose"], dtype=float)
         require(
             pose.shape == (7,) and np.isfinite(pose).all() and feedback["frame"] == "left_base_link", "末端坐标错误"

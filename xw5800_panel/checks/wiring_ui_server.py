@@ -84,7 +84,7 @@ class Fixture:
 
 def main():
     fixture = Fixture(json.loads(input()))
-    with LiveHTTPServer(fixture, 0, executor=fixture, manual=True) as server:
+    with LiveHTTPServer(fixture, 0, executor=fixture) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         print(server.server_port, flush=True)

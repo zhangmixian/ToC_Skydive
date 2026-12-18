@@ -27,7 +27,6 @@
   let lastInput = -Infinity;
   let suspended = false;
   let disableSent = false;
-  let blurPaused = false;
   let frameEpoch = 0;
   let pausedAtSeq = null;
   let confirmedDisable = null;
@@ -263,8 +262,6 @@
       feeds.external.label.textContent = "未接入";
       $("view-external").querySelector(".view-label").lastChild.textContent = "外部相机";
       setupCurves();
-      setupHandReset();
-      setupClearFault();
     }
     selectView(initialView);
   }
@@ -413,31 +410,6 @@
     if (typeof ResizeObserver === "function") new ResizeObserver(scheduleCurve).observe($("curve-canvas"));
     updateCurveMessage();
     scheduleCurve();
-  }
-  function setupHandReset() {
-    if ($("hand-reset")) return;
-    const btn = button("grip-keys", "hand-reset", "hand_reset", "三指手复位到复位位置", null,
-      icon("reset") + '<span>复位</span>', "key linked");
-    btn.disabled = true;
-    actionNames.set("hand_reset", "三指手复位");
-    btn.dataset.group = "hand";
-    btn.addEventListener("pointerenter", () => { inspected = btn; if (live()) showDetails(); });
-    btn.addEventListener("pointerleave", () => { inspected = null; $("key-info").hidden = true; });
-    motions.push(btn);
-    $("grip-keys").classList.add("has-reset");
-  }
-  function setupClearFault() {
-    if ($("clear-fault")) return;
-    const btn = document.createElement("button");
-    btn.id = "clear-fault";
-    btn.type = "button";
-    btn.dataset.action = "clear_fault";
-    btn.className = "recover live-only";
-    btn.setAttribute("aria-label", "清除面板异常锁定并重新核验");
-    btn.title = "仅在控制已空闲且反馈静止时解除异常锁定";
-    btn.hidden = true;
-    btn.innerHTML = icon("reset") + '<span>清除异常</span>';
-    $("toggle-control").before(btn);
   }
   function buildCurveOptions() {
     const select = $("curve-series");
@@ -760,9 +732,6 @@
         s.hand_rad.every(v => v === null || Number.isFinite(v)))) return false;
     if (hardware && !(typeof s.session === "string" && s.session.length >= 8 &&
         (!session || session === s.session) && typeof s.reason === "string" && typeof s.ready === "boolean" &&
-        (s.no_auth === undefined || typeof s.no_auth === "boolean") &&
-        (s.recoverable === undefined || typeof s.recoverable === "boolean") &&
-        (s.other_page === undefined || typeof s.other_page === "boolean") &&
         Number.isFinite(s.expires_ms) && s.expires_ms >= 0 &&
         (!s.blocked || (typeof s.blocked === "object" && !Array.isArray(s.blocked) &&
           Object.values(s.blocked).every(v => typeof v === "string"))) &&
@@ -783,7 +752,6 @@
   function hasValue(action) {
     const axis = action.slice(0,-1);
     const hasHand = i => Number.isFinite(state.hand?.[i]) || Number.isFinite(state.hand_rad?.[i]);
-    if (action === "hand_reset") return fingers.every((_,i) => hasHand(i));
     if (axis === "grip") return fingers.every((_,i) => hasHand(i));
     const finger = fingers.findIndex(([name]) => name === axis);
     if (finger >= 0) return hasHand(finger);
@@ -847,12 +815,10 @@
   function renderLive() {
     const expired = stale();
     const busy = state.busy || !!pending;
-    const bench = state.no_auth === true;
     const remaining = Math.max(0,leaseEnd-performance.now());
     const noView = !camerasReady();
     const status = !online ? "offline" : !focused() ? "paused" :
       expired && state.age_ms !== null ? "stale" :
-      state.preview && !expired && !noView && state.arm && state.arm_joints && state.hand_rad && state.torso ? "readonly" :
       !state.ready || expired || noView ? "unavailable" :
       locked || suspended || (state.enabled && (state.stopped || !remaining)) ? "locked" :
       !state.enabled ? "readonly" : syncing ? "syncing" : busy ? "busy" : "enabled";
@@ -862,12 +828,12 @@
       locked:"已锁定", readonly:"只读", syncing:"同步中", busy:"执行中", enabled:"已使能"
     }[status];
     $("session-id").textContent = "会话 " + session.slice(0,8);
-    $("device").textContent = bench ? "bench 免授权" : "仅限本机终端授权";
+    $("device").textContent = "仅限本机终端授权";
     const review = $("field-review");
-    review.hidden = !state.preview;
-    if (!state.preview) review.open = false;
+    review.hidden = !live();
+    if (!live()) review.open = false;
     $("lease").textContent = online && focused() && state.enabled && !locked ?
-      (bench ? "bench 免授权" : "剩余 " + Math.ceil(remaining/1000) + " s") : "";
+      "剩余 " + Math.ceil(remaining/1000) + " s" : "";
     $("freshness").textContent = online && focused() && state.age_ms !== null ?
       "采样时延 " + Math.round(state.age_ms) + " ms" : "反馈 —";
     let reason = !online ? "状态未确认，已锁定本页" : !focused() ? "窗口失焦，已请求停用本页" :
@@ -875,12 +841,8 @@
       noView ? "等待头部与左腕新鲜画面" :
       suspended ? "本页已锁定，等待确认停用" :
       status === "locked" ? "本页锁定 · 需终端重新授权" : !state.enabled ?
-      (bench ? "bench 已停用 · 点击“启用控制”" : "终端授权 enable " + session.slice(0,8)) :
+      "终端授权 enable " + session.slice(0,8) :
       state.reason || "仅限本页单步操作";
-    const recoverable = bench && state.recoverable === true;
-    const otherPage = bench && state.other_page === true;
-    if (recoverable) reason += " · 可点“清除异常”重新核验";
-    else if (otherPage) reason += " · 可点“接管控制”";
     $("reason").textContent = $("reason").title = reason;
     $("stop-state").textContent = stopOutstanding ? "停稳未确认" :
       online && state.stop_status === "confirmed" ? "已确认停稳交还" : "仅停止本页动作";
@@ -890,14 +852,7 @@
       toggle.setAttribute("aria-label", "停用本页实机控制");
       toggle.setAttribute("aria-keyshortcuts", "P");
       toggle.disabled = !online || !focused() || ["disable","stop"].includes(pending?.action);
-      $("toggle-label").textContent = bench || !toggle.disabled ? "停用本页" : "仅终端使能";
-    } else if (bench) {
-      const takeover = state.other_page === true && !recoverable;
-      toggle.dataset.action = "enable";
-      toggle.setAttribute("aria-label", takeover ? "接管本页 bench 控制" : "启用本页 bench 控制");
-      toggle.setAttribute("aria-keyshortcuts", "P");
-      toggle.disabled = !online || !focused() || state.busy || !!pending || !(state.ready || takeover);
-      $("toggle-label").textContent = takeover ? "接管本页" : "启用控制";
+      $("toggle-label").textContent = "停用本页";
     } else {
       toggle.dataset.action = "disable";
       toggle.setAttribute("aria-label", "停用本页实机控制");
@@ -907,10 +862,6 @@
     }
     $("reset").disabled = true;
     $("stop").disabled = !session || pending?.action === "stop" || !focused();
-    const recover = $("clear-fault");
-    recover.hidden = !recoverable;
-    recover.disabled = !online || !focused() || state.busy || !!pending;
-    recover.setAttribute("aria-disabled", String(recover.disabled));
     renderCapabilities(reason);
     renderValues(online && focused() && !expired);
   }
@@ -997,22 +948,6 @@
         suspended = false;
         disableSent = false;
       }
-      if (blurPaused && next.enabled && focused() && !posted && !pending) {
-        blurPaused = false;
-        locked = false;
-        suspended = false;
-        disableSent = false;
-        pausedAtSeq = confirmedDisable = null;
-      }
-      if (next.no_auth === true && !next.enabled && focused() && blurPaused && next.ready &&
-          !next.busy && !pending && !posted && !localFailure) {
-        blurPaused = false;
-        setTimeout(() => {
-          if (live() && focused() && state?.no_auth === true && !state.enabled && state.ready && !pending && !state.busy) {
-            post("enable");
-          }
-        }, 0);
-      }
       if (next.enabled && (!next.ready || stale() || !liveViews.every(name => next.cameras[name]) ||
           next.stopped || performance.now() >= leaseEnd) && !locked) {
         suspend("画面、授权或反馈异常，已请求停用");
@@ -1092,7 +1027,6 @@
     releaseInput();
     if (!live()) return;
     const mark = ++version;
-    const resume = blur && state?.no_auth === true;
     locked = true;
     pending = null;
     clearFeeds("画面已暂停");
@@ -1106,11 +1040,6 @@
         if (next.stop_status === "pending" || next.stop_status === "unconfirmed") stopOutstanding = true;
         else if (next.stop_status === null && !next.busy) stopOutstanding = false;
         if (blur) confirmedDisable = next.seq;
-        if (focused() && resume && !localFailure) {
-          blurPaused = true;
-          receive(next, null, performance.now());
-          return;
-        }
         if (!localFailure && !focused()) receipt(next.last);
       }).catch(() => {
         if (mark === version && suspended) report("停用未确认，请检查现场", "error");
@@ -1136,12 +1065,10 @@
     const start = performance.now();
     const sentSeq = state.seq;
     const safety = action === "stop" || action === "disable";
-    if (live() && (safety || action === "enable")) blurPaused = false;
     if (live()) {
       localFailure = "";
       if (safety && (state.busy || pending)) stopOutstanding = true;
-      if (!safety) report((action === "enable" ? "启用控制" : actionNames.get(action)) +
-        (action === "enable" ? "" : " · " + stepLabels[step]) + " · 等待回执");
+      if (!safety) report(actionNames.get(action) + " · " + stepLabels[step] + " · 等待回执");
     }
     pending = {action, mark};
     if (action === "stop" || (live() && safety)) {
@@ -1159,25 +1086,12 @@
       if (!valid(next) || (!res.ok && !next.error) ||
           (res.ok && !next.error && (next.last?.action !== action || next.seq <= sentSeq))) throw new Error();
       const error = next.error || (next.last?.ok === false && next.last.message);
-      const recovery = action === "clear_fault";
       if (live() && safety) {
         if (!next.last?.ok || next.enabled || next.busy) stopOutstanding = true;
         else if (next.stop_status === null || next.stop_status === "confirmed") stopOutstanding = false;
       }
-      if (live() && recovery) {
-        if (error) {
-          localFailure = error;
-          locked = true;
-          report(error, "error");
-        } else {
-          localFailure = "";
-          locked = false;
-          suspended = false;
-          blurPaused = false;
-          stopOutstanding = false;
-        }
-      } else if (live() && (error || (safety && next.enabled))) {
-        const fatal = next.stop_status === "unconfirmed" || next.recoverable === true;
+      if (live() && (error || (safety && next.enabled))) {
+        const fatal = next.stop_status === "unconfirmed";
         if (!safety) {
           if (fatal) {localFailure = error; suspend(error);}
           else {localFailure = ""; report(error || "动作未完成，已停在当前位置，可继续下一条", "error");}
@@ -1231,20 +1145,9 @@
     }
     if (!focused()) return;
     if (live()) {
-      if (value === "reset" || (value === "enable" && state.no_auth !== true)) {report("实机网页禁止此操作","error");return;}
-      if (value === "clear_fault") {
-        if (btn.disabled || pending || state?.busy) {report("当前不可清除异常","error");return;}
-        flash(btn);
-        post(value);
-        return;
-      }
+      if (value === "reset" || value === "enable") {report("实机网页禁止此操作","error");return;}
       if (value === "stop" || value === "disable") {
         if (btn.disabled || pending?.action === "stop") return;
-      } else if (value === "enable") {
-        if (btn.disabled || pending) {report("当前不可启用","error");return;}
-        flash(btn);
-        post(value);
-        return;
       } else {
         if (!allowed(btn) || performance.now()-lastInput < 260) {
           report("当前不可执行，未提交","error");
@@ -1286,7 +1189,7 @@
     const btn = event.target.closest("button");
     if (!btn || btn.disabled || !event.isTrusted) return;
     const local = ["step-","view-","curve-"].some(prefix => btn.dataset.action.startsWith(prefix));
-    const direct = local || ["enable", "disable", "stop", "clear_fault"].includes(btn.dataset.action);
+    const direct = local || ["disable", "stop"].includes(btn.dataset.action);
     if (live() && motions.includes(btn) && (!event.detail || event.detail > 1)) return;
     if (!direct && event.detail && (!pointer?.valid || pointer.btn !== btn ||
         Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 9 ||
@@ -1307,7 +1210,7 @@
     const enter = e.code === "Enter" || e.code === "NumpadEnter";
     const btn = enter ? e.target.closest?.("button") : keys.get(e.code);
     if (!btn) return;
-    if (live() && enter && btn !== $("stop") && btn !== $("toggle-control") && btn !== $("clear-fault") && !["view-","step-","curve-"].some(prefix => btn.dataset.action.startsWith(prefix))) {
+    if (live() && enter && btn !== $("stop") && btn !== $("toggle-control") && !["view-","step-","curve-"].some(prefix => btn.dataset.action.startsWith(prefix))) {
       e.preventDefault();
       return;
     }
@@ -1330,7 +1233,6 @@
     foreground = false;
     releaseInput();
     if (live()) {
-      blurPaused = state?.no_auth === true && state?.enabled === true;
       clearTimeout(nextCheck);
       suspend("窗口失焦，已请求停用本页",true);
     }

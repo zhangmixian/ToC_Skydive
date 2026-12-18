@@ -95,7 +95,7 @@ class ClockTest(unittest.TestCase):
         self.assertEqual(requests, ['{"action":"status","value":""}'] * 2)
 
     def test_manual_pair_requires_both_channels(self):
-        b = ReadOnlyBridge("", preview=False)
+        b = ReadOnlyBridge("")
         b.pose_source = "base_link"
         b.pair_clock = ArmTime()
         b.pair_clock.advance(probe())
@@ -115,7 +115,7 @@ class ClockTest(unittest.TestCase):
             self.assertFalse(b.samples or b.previous)
 
     def test_independent_torso_probe_and_gap(self):
-        b = ReadOnlyBridge("", preview=False)
+        b = ReadOnlyBridge("")
         clock = b.joint_clocks["torso"] = JointTime("torso")
         clock.advance(probe())
         clock.add(1070 * MS, 1071 * MS, 1043 * MS, (0.1, 0.2), "gen:0")
@@ -132,7 +132,7 @@ class ClockTest(unittest.TestCase):
             self.assertIsNone(clock.prev)
 
     def test_hand_measurement_has_no_independent_error_bound(self):
-        b = ReadOnlyBridge("", preview=False)
+        b = ReadOnlyBridge("")
         clock = b.joint_clocks["hand"] = JointTime("hand")
         for frame, source in (("received", 1070 * MS), ("measured", 1072 * MS), ("measured", 1070 * MS + 1)):
             with self.assertRaises(ValueError):
@@ -152,33 +152,6 @@ class ClockTest(unittest.TestCase):
                 self.assertFalse(b.samples or b.previous)
                 self.assertIsNone(clock.snapshot(1400 * MS, 1400 * MS)[1])
 
-    def test_preview_never_populates_control(self):
-        b = ReadOnlyBridge("", preview=True)
-        b.pair_clock = ArmTime()
-        b.pair_clock.advance(probe())
-        msg = NS(
-            header=NS(stamp=NS(sec=1, nanosec=70 * MS), frame_id="base_link"),
-            name=ARM_NAMES,
-            position=[0] * 7,
-            pose=NS(position=NS(x=0, y=0, z=0), orientation=NS(x=0, y=0, z=0, w=1)),
-        )
-        info = dict(received_timestamp=1043 * MS, source_timestamp=1071 * MS)
-        with patch("live_backend.time.time_ns", return_value=1044 * MS):
-            for key in ("arm", "pose"):
-                b.receive(key, msg, info)
-        b.pair_clock.advance(probe(50))
-        with (
-            patch("live_backend.time.time_ns", return_value=1053 * MS),
-            patch("arm_time.raw_ns", return_value=1053 * MS),
-        ):
-            state = b.snapshot()
-            self.assertEqual(state["arm"], [0] * 6)
-            self.assertEqual(state["arm_joints"], [0] * 7)
-            self.assertFalse(state["ready"])
-            self.assertFalse(b.samples or b.previous or b.arm_clocks)
-            b.receive("arm", msg, info)
-            self.assertIsNone(b.snapshot()["arm"])
-            self.assertIsNone(b.snapshot()["arm_joints"])
 
 
 if __name__ == "__main__":

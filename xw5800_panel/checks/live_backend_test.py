@@ -132,8 +132,8 @@ class Checks(unittest.TestCase):
     def setUp(self):
         self.f = Fake()
 
-    def server(self, manual=True):
-        s = LiveHTTPServer(self.f, 0, executor=self.f.executor, manual=manual)
+    def server(self):
+        s = LiveHTTPServer(self.f, 0, executor=self.f.executor)
         self.addCleanup(s.server_close)
         return s
 
@@ -185,26 +185,21 @@ class Checks(unittest.TestCase):
         with patch("live_backend.time.monotonic", return_value=time.monotonic() + 1):
             self.assertIsNone(b.snapshot()["arm"])
 
-    def test_base_link_is_preview_only(self):
+    def test_base_link_is_not_a_reviewed_source(self):
         wall = time.time_ns() - 5_000_000
         header = NS(stamp=NS(sec=wall // 10**9, nanosec=wall % 10**9), frame_id="base_link")
         info = dict(received_timestamp=wall + 1000)
         pose = NS(position=NS(x=0.3, y=0.1, z=0.2), orientation=NS(x=0, y=0, z=0, w=1))
-        for preview in (True, False):
-            b = ReadOnlyBridge("", preview=preview)
-            b.receive("arm", NS(header=header, name=ARM_NAMES, position=self.f.q), info)
-            b.receive("pose", NS(header=header, pose=pose), info)
-            state = b.snapshot()
-            self.assertFalse(state["ready"])
-            self.assertIn("左手", state["reason"])
-            if preview:
-                self.assertEqual(state["arm"], [0] * 6)
-                self.assertEqual(state["frame"], "base_link")
-            else:
-                self.assertNotIn("pose", b.samples)
-                self.assertIsNone(state["arm"])
-                self.assertIn("末端", state["reason"])
-                self.assertIn("base_link", state["reason"])
+        b = ReadOnlyBridge("")
+        b.receive("arm", NS(header=header, name=ARM_NAMES, position=self.f.q), info)
+        b.receive("pose", NS(header=header, pose=pose), info)
+        state = b.snapshot()
+        self.assertFalse(state["ready"])
+        self.assertIn("左手", state["reason"])
+        self.assertNotIn("pose", b.samples)
+        self.assertIsNone(state["arm"])
+        self.assertIn("末端", state["reason"])
+        self.assertIn("base_link", state["reason"])
 
     def test_arm_clock_uses_recent_least_delayed_sample(self):
         b = ReadOnlyBridge()
@@ -431,7 +426,7 @@ class Checks(unittest.TestCase):
         b = ReadOnlyBridge()
         b.camera = CameraFeed()
         b.camera._latest["head"] = (bytes.fromhex("ffd800ffd9"), time.monotonic_ns())
-        with LiveHTTPServer(b, 0, manual=True) as server:
+        with LiveHTTPServer(b, 0) as server:
             s = server.snapshot()
             self.assertTrue(s["cameras"]["head"])
             self.assertFalse(s["ready"])
@@ -466,7 +461,7 @@ class Checks(unittest.TestCase):
         self.assertFalse(self.f.calls)
 
     def test_http(self):
-        s = self.server(False)
+        s = self.server()
         port = s.server_port
         thread = threading.Thread(target=s.serve_forever, args=(0.02,))
         thread.start()
@@ -565,7 +560,7 @@ class Curves(unittest.TestCase):
             provider.curves.history(["arm.effort.7"], MAX_WINDOW_S + 1)
 
         provider.curves.record_arm([0] * 7, [0] * 7, list(range(1, 8)), time.monotonic())
-        server = LiveHTTPServer(provider, 0, manual=False)
+        server = LiveHTTPServer(provider, 0)
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         port = server.server_port
