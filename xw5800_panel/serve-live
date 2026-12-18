@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -IBS
+"""Start an independent loopback-only live panel. No ROS at import time."""
+
+import os
+from pathlib import Path
+import sys
+
+os.umask(0o077)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+if __name__ == "__main__":
+    from live_server import main
+
+    main()

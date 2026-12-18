@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111214">
+  <title>XW5800 · 控制台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./scene.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body data-mode="pending">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="ico-mark" viewBox="0 0 32 32">
+      <path d="M3 28h19M6 28v-4l5-7-3-7a4 4 0 0 1 4-6h11a4 4 0 1 1 0 8h-7l2 6-3.5 6v4M6 24h8.5M24 12v4m-4 6-1.5-3 2-3h7l2 3-1.5 3"/>
+      <circle cx="12" cy="8" r="1.2"/><circle cx="23" cy="8" r="1.2"/>
+    </symbol>
+    <symbol id="ico-camera" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></symbol>
+    <symbol id="ico-expand" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-6 6M4 14v6h6m-6 0 6-6"/></symbol>
+    <symbol id="ico-axis" viewBox="0 0 24 24"><path d="M12 3v11l9 5M12 14l-9 5M9 6l3-3 3 3M3 15v4l4 1m10 0 4-1v-4"/></symbol>
+    <symbol id="ico-move" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/></symbol>
+    <symbol id="ico-rotate" viewBox="0 0 24 24"><path d="M11 6C6 6.2 2 8.6 2 12s4.6 6 10 6 10-2.4 10-6c0-2.2-2.1-4.3-5-5.2M8 3l3.5 3L8 9"/><path d="M12 11v10"/></symbol>
+    <symbol id="ico-hand" viewBox="0 0 24 24"><path d="M7.5 12V5.5a1.75 1.75 0 0 1 3.5 0V11 3.5a1.75 1.75 0 0 1 3.5 0V11 5a1.75 1.75 0 0 1 3.5 0v7-4a1.75 1.75 0 0 1 3.5 0v6.6a7 7 0 0 1-7 7h-1.6c-2.7 0-4.3-.8-5.9-3l-4.1-5.7c-1.1-1.8.7-3.6 2.5-2.4L8 13"/></symbol>
+    <symbol id="ico-step" viewBox="0 0 24 24"><path d="M2 18h6v-6h7V6h7"/></symbol>
+    <symbol id="ico-reset" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></symbol>
+    <symbol id="ico-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="ico-stop" viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Z"/><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none" rx=".6"/></symbol>
+    <symbol id="ico-keyboard" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5.5 9h.2m4.1 0h.2m4.1 0h.2m4.1 0h.2M5.5 12h.2m4.1 0h.2m4.1 0h.2m4.1 0h.2M8 15h8"/></symbol>
+    <symbol id="ico-spread" viewBox="0 0 24 24"><path d="M4 8v8m16-8v8M10 12H4l3-3m-3 3 3 3m7-3h6l-3-3m3 3-3 3"/></symbol>
+    <symbol id="ico-pinch" viewBox="0 0 24 24"><path d="M2 12h7L6 9m3 3-3 3m16-3h-7l3-3m-3 3 3 3M12 6v12"/></symbol>
+    <symbol id="ico-offline" viewBox="0 0 24 24"><path d="m4 4 16 16M6 10l-1 1a5 5 0 0 0 7 7l1-1M8 8l-2 2 8 8 2-2M8 17l-5 5M21 2l-5 5m-6 0 3-3 7 7-3 3"/></symbol>
+  </svg>
+  <header class="mast">
+    <div class="identity">
+      <svg class="icon brand" aria-hidden="true"><use href="#ico-mark"/></svg>
+      <h1>XW5800</h1><span class="separator"></span><span class="title">机械臂控制台</span>
+      <span class="sim"><i></i><span id="mode-name">正在确认模式</span></span>
+      <span id="device" class="device"><svg class="icon" aria-hidden="true"><use href="#ico-offline"/></svg>待同步</span>
+    </div>
+    <div class="status-tools">
+      <span id="session-id" class="live-only"></span><span class="key-hint"><svg class="icon" aria-hidden="true"><use href="#ico-keyboard"/></svg>单击或按键单步控制</span>
+      <button id="toggle-control" type="button" data-action="disable" class="toggle" role="switch" aria-checked="false" disabled>
+        <span class="switch"></span><span id="toggle-label">正在同步</span><kbd>P</kbd>
+      </button>
+    </div>
+  </header>
+  <main>
+    <section class="monitor" aria-label="画面与状态">
+      <div class="live-only live-status">
+        <strong id="availability" role="status"></strong>
+        <span id="reason"></span>
+        <span id="lease"></span><span id="freshness"></span>
+        <details id="field-review" hidden>
+          <summary>现场验收</summary>
+          <article>
+            <h2>分组验收 · 仅查看</h2>
+            <p>先核对工位资产号、控制权交还和排他联锁。由现场验收人员在独立监测端记录主动停止和断链制动，两次操作要分别确认代号、交还和实测停稳。不要在运动中拔线。</p>
+            <p><b>左臂</b>　按左臂基座轴点动，旋转遵循右手定则，工具点位置不变。核对腰膝姿态和同一末端目标路径断链后 500 ms 内停稳的记录。</p>
+            <p><b>三指手</b>　另行确认四槽实测开闭位置、在线限位和保持制动。仅有双臂限位不能验收手部。</p>
+            <p>在笔记本面板目录运行以下命令查看缺项。具体记录格式见 FIELD.md。</p>
+            <code>python3 -IBS checks/field_review.py</code>
+          </article>
+        </details>
+      </div>
+      <div class="views" id="views">
+        <div class="readout" aria-label="左臂末端位姿">
+          <h2><svg class="icon" aria-hidden="true"><use href="#ico-axis"/></svg>末端位姿<span id="basis">—</span></h2>
+          <div class="axes" id="axes"></div>
+        </div>
+        <div id="scene-error" hidden>模拟画面不可用</div>
+      </div>
+      <section class="curves live-only" id="curves-panel" aria-label="实时曲线">
+        <header class="curve-head">
+          <h2><svg class="icon" aria-hidden="true"><use href="#ico-activity"/></svg>实时曲线</h2>
+          <div class="curve-controls" id="curve-controls"></div>
+        </header>
+        <div class="curve-legend" id="curve-legend" aria-live="off"></div>
+        <div class="curve-plot">
+          <canvas id="curve-canvas" width="0" height="0" aria-label="实时曲线图"></canvas>
+          <div class="curve-empty" id="curve-empty">添加曲线以查看实时变化</div>
+        </div>
+      </section>
+      <div class="live-only capabilities" aria-label="服务端支持方向与限制">
+        <div><strong>左臂</strong><span id="support-arm"></span></div>
+        <div><strong>三指手</strong><span id="support-hand"></span></div>
+        <div><strong>只读</strong><span>腰 <output id="value-waist">—</output>　膝 <output id="value-knee">—</output>　用于姿态和静止检查</span></div>
+        <output id="key-info" hidden></output>
+      </div>
+      <div class="receipt">
+        <svg class="icon" aria-hidden="true"><use href="#ico-activity"/></svg>
+        <span class="receipt-title">最近操作</span><span id="feedback" role="status" aria-live="polite">正在同步状态…</span>
+        <span class="seq" id="seq" aria-label="操作序号">#0000</span>
+      </div>
+    </section>
+    <aside class="controls" aria-label="左臂与左手控制">
+      <section class="steps" aria-labelledby="step-title">
+        <h2 id="step-title"><svg class="icon" aria-hidden="true"><use href="#ico-step"/></svg>步进</h2>
+        <div class="segment" id="step-keys"></div>
+      </section>
+      <div class="arm">
+        <section class="panel pad" aria-labelledby="move-title">
+          <h2 id="move-title"><svg class="icon" aria-hidden="true"><use href="#ico-move"/></svg>左臂移动<span class="unit" id="move-step">5 mm</span></h2>
+          <div class="six" id="move-keys"></div>
+        </section>
+        <section class="panel pad" aria-labelledby="rotate-title">
+          <h2 id="rotate-title"><svg class="icon" aria-hidden="true"><use href="#ico-rotate"/></svg>左臂转动<span class="unit" id="turn-step">2°</span></h2>
+          <div class="six" id="turn-keys"></div>
+        </section>
+      </div>
+      <section class="panel fingers" aria-labelledby="hand-title">
+        <div class="hand-top">
+          <h2 id="hand-title"><svg class="icon" aria-hidden="true"><use href="#ico-hand"/></svg>三指手 <span id="hand-step" class="unit">5%</span></h2>
+          <div id="grip-keys"></div>
+        </div>
+        <div class="finger-grid" id="finger-keys"></div>
+      </section>
+      <div class="bottom">
+        <span class="live-only stop-note"><span id="stop-state">仅停止本页动作</span>非硬件急停</span><button class="reset" id="reset" type="button" data-action="reset" aria-label="复原模拟" aria-keyshortcuts="R" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#ico-reset"/></svg><span id="reset-label">复原模拟</span><kbd>R</kbd>
+        </button>
+        <button class="panic" id="stop" type="button" data-action="stop" aria-label="立即停止并锁定模拟" disabled aria-keyshortcuts="Escape Space">
+          <svg class="icon" aria-hidden="true"><use href="#ico-stop"/></svg><strong id="stop-label">停止</strong><span><kbd>Esc</kbd> / <kbd>空格</kbd></span>
+        </button>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>
