@@ -289,6 +289,7 @@ class ReadOnlyBridge:
             LANG="C.UTF-8",
             FASTRTPS_DEFAULT_PROFILES_FILE=profile,
             FASTDDS_DEFAULT_PROFILES_FILE=profile,
+            **{key: value for key, value in os.environ.items() if key.startswith("XW5800_")},
         )
         args = ["/usr/bin/python3", "-IBS", str(Path(__file__).with_name("torso_time.py")), *self.link]
         try:

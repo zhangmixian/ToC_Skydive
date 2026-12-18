@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 ROS = Path("/opt/ros/jazzy")
 WS = Path(os.environ.get("XW5800_PANEL_MOTION_WS") or ROOT / "vendor/motion_client/ws/install").expanduser()
 RUNTIME = Path(os.environ.get("XW5800_PANEL_RUNTIME") or ROOT / "vendor/runtime").expanduser()
+TORSO = Path(os.environ.get("XW5800_PANEL_TORSO_CLOCK_ROOT") or ROOT / "vendor/openpi-drawer").expanduser()
 SITE = "lib/python3.12/site-packages"
 
 
@@ -37,6 +38,9 @@ def dependencies():
     ):
         if not path.is_file():
             raise FileNotFoundError(path)
+    for relative in ("cli-port/torso_clock.py", "root/examples/xw5800_bridge/torso.py", "python/cora"):
+        if not (TORSO / relative).exists():
+            raise FileNotFoundError(TORSO / relative)
     paths = [str(WS / SITE), str(ROS / SITE), "/usr/lib/python3/dist-packages"]
     if RUNTIME.is_dir():
         paths.insert(1, str(RUNTIME))
