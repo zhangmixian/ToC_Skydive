@@ -2,7 +2,7 @@
 publishes -- the one source every client (bridge, TUI, hand page) reads.
 
 Physical, from the URDF `robot_descriptions/xw5800_2c` (`g3_left/g3_left.urdf`, `origin/main` 9da0204; a copy of the
-earlier 3868f31 is at ~/xw5800-prep/ref/xw5800_2c_urdf); the hand hangs off `base_link`:
+earlier 3868f31 is in an earlier URDF tree); the hand hangs off `base_link`:
 
     base_link -- l41                       (thumb: one link, `thumb_base_joint`)
               -- l31 -- l32                (index: `index_mcp_joint`, `index_pip_joint` -- base, then tip)

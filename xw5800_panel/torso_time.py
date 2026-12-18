@@ -9,7 +9,7 @@ import time
 
 ROOT = Path(
     os.environ.get("XW5800_PANEL_TORSO_CLOCK_ROOT")
-    or Path.home() / ".local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer"
+    or Path(__file__).resolve().parent / "vendor/openpi-drawer"
 ).expanduser()
 FILES = {
     "cli-port/torso_clock.py": "3880b340c3aa7e68ac3b4bf4c2c2466bb3c9e6908dca13052519f2f4169f76b8",

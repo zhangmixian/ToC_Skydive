@@ -102,7 +102,7 @@ class StopEvidence(unittest.TestCase):
                     approval.check_posture((-0.3, -0.2))
                 for key in ("station", "motion_instance", "contract", "collision_model"):
                     site.write_text(json.dumps(doc | {key: "wrong"}))
-                    with self.assertRaisesRegex(ValueError, "工位"):
+                    with self.assertRaisesRegex(ValueError, "实机"):
                         ls.calibration()
                 site.write_text(json.dumps(doc | {"arm": arm | {"disconnect_stop_ms": 12}}))
                 with self.assertRaisesRegex(ValueError, "断链"):

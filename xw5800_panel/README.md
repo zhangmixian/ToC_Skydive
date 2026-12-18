@@ -34,7 +34,7 @@ chmod +x serve serve-live
 | `XW5800_PANEL_MOTION_WS` | `motion_client/ws/install` | MotionControl 定义的 ROS 安装目录；默认找 `vendor/motion_client/ws/install` |
 | `XW5800_PANEL_RUNTIME` | 含 `av`、`PIL`、`numpy` 的 Python 3.12 依赖目录 | **不会自动下载**；默认找 `vendor/runtime` |
 | `XW5800_PANEL_AV` | `.../av/__init__.py` | 可选；当 PyAV 不在 `XW5800_PANEL_RUNTIME` 下时单独指定 |
-| `XW5800_PANEL_TORSO_CLOCK_ROOT` | `openpi-drawer` 发布目录 | 腰膝校时依赖；默认 `~/.local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer` |
+| `XW5800_PANEL_TORSO_CLOCK_ROOT` | `openpi-drawer` 发布目录 | 腰膝校时依赖；可通过环境变量指定或放到 `vendor/openpi-drawer/` |
 | `XW5800_PANEL_BRIDGE` | `xw5800_bridge` 数学源码目录 | 可选；仓库已带 `vendor/xw5800_bridge`，一般不用设置 |
 
 仓库只携带面板源码、页面、离线测试、文档和 `vendor/xw5800_bridge/` 只读数学文件；`wrist_distance_map.npz`、MotionControl 安装、PyAV/Pillow/NumPy、现场标定 `station-calibration.json` 和 `evidence/` 验收记录都不提交。

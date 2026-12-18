@@ -30,7 +30,7 @@ BRIDGE = Path(os.environ.get("XW5800_PANEL_BRIDGE") or ROOT / "vendor/xw5800_bri
 WRIST = Path(os.environ.get("XW5800_PANEL_WRIST_MAP") or ROOT / "vendor/wrist_distance_map.npz").expanduser()
 ARM_NAMES = tuple(f"arm_left_link{i}_joint" for i in range(1, 8))
 PINNED = {
-    "hand_model.py": "4919226998dd0841372c2e7082e2c0c88d3e45445912d6aa1146ec45e83b15db",
+    "hand_model.py": "78219506e0f534efc860313304215943c124c22f26e760f86a0dddfe4348d76e",
     "joint_bounds.py": "91e99d6d43f2b8aaf2b88de829fe63aecd86d147e3abd509a6a400a6132c5307",
     "safety.py": "c37526e9a91af23f1851629e4536504693e9d88aa64ab85846d34ab833d6b645",
     "pose_math.py": "ad5cb601e8ad8c472a9839e9001b7a37d97cca69c68d6669f9c9aecfc80325f3",

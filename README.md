@@ -56,7 +56,7 @@ ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
 - 腕距图 `wrist_distance_map.npz`：用 `XW5800_PANEL_WRIST_MAP` 指定；
 - MotionControl 编译安装目录 `motion_client/ws/install`：用 `XW5800_PANEL_MOTION_WS` 指定；
 - PyAV / Pillow / NumPy 运行时：用 `XW5800_PANEL_RUNTIME` / `XW5800_PANEL_AV` 指定；
-- 腰膝校时用的 `openpi-drawer` 发布目录：默认取 `~/.local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer`，可用 `XW5800_PANEL_TORSO_CLOCK_ROOT` 覆盖；
+- 腰膝校时用的 `openpi-drawer` 发布目录：通过 `XW5800_PANEL_TORSO_CLOCK_ROOT` 指定，或放到面板目录 `vendor/openpi-drawer/`；
 - 现场标定、审核记录和测试证据：按 `xw5800_panel/FIELD.md`、`xw5800_panel/PROTOCOL.md` 在现场生成/保留；
 - 底部构建的 deb/zip 安装包：仓库不提供，直接运行源码即可。
 

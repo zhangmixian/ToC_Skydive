@@ -9,9 +9,9 @@
 
 `./serve` 保持纯模拟，端口 8765。以下为以后现场允许时的使用方式，本次现场暂停期间没有实际运行。
 
-面板直接使用工位 ROS 2 接口。正式模式不依赖 `openpi start` 启动的抽屉 TUI，面板也不调用 new1209u5 流执行器。单步和策略共用 Motion 与 Control，现场必须保证排他。面板会检查所有权和交接状态，不能据此认定另一程序不会同时发起控制。
+面板直接使用实机 ROS 2 接口。正式模式不依赖 `openpi start` 启动的抽屉 TUI，面板也不调用 new1209u5 流执行器。单步和策略共用 Motion 与 Control，现场必须保证排他。面板会检查所有权和交接状态，不能据此认定另一程序不会同时发起控制。
 
-1. 确认工位身份和隔离专网后，正式模式用 `./serve-live --allow-steps`，在本机浏览器访问 http://127.0.0.1:8766/ 。直连检查通过才建立 ROS 参与者和传感器订阅。页面初始锁定，先核对头部和左腕左目画面是否分别更新、帧龄是否在 500 ms 内，以及末端、左臂七轴、手指弧度和腰膝反馈是否在 250 ms 内，再按验收记录通过本机终端授权。错误时显示原因与未知值，无自动改道或切模拟。Ctrl+C 退出。
+1. 确认实机身份和隔离专网后，正式模式用 `./serve-live --allow-steps`，在本机浏览器访问 http://127.0.0.1:8766/ 。直连检查通过才建立 ROS 参与者和传感器订阅。页面初始锁定，先核对头部和左腕左目画面是否分别更新、帧龄是否在 500 ms 内，以及末端、左臂七轴、手指弧度和腰膝反馈是否在 250 ms 内，再按验收记录通过本机终端授权。错误时显示原因与未知值，无自动改道或切模拟。Ctrl+C 退出。
 2. 现场完成标定和保护验收后，单独启动 `./serve-live --allow-steps`。该模式载入 Station，先查只读状态和限位，网页仍锁定。未通过检查时无法取得许可。手部发布器只在授权后的单次手部命令中创建。
 3. 读取浏览器会话前八位，切到本机交互终端，输入 `enable 八位前缀`，在 10 秒内回到同一页面。服务端在新心跳时复核，一次授权最多 30 秒，无法在线续期。浏览器或鼠标模型只能点已开放的动作。失焦、手动停用、终端 `lock`、终端断开、任一路画面过期、反馈异常、直达地址变化或心跳超过 1.2 秒即撤销。切回原页要重新人工授权。无队列、回放、复位或自动回位。
 4. 停止按钮立即撤销本页许可。若显示停止待确认，须查看后续回执。代号变化、交还不明或回执失败一律锁住，禁止盲目补发。网络中断时本机无法保证停止请求送达，独立制动依靠控制端，须事先实测。
@@ -34,11 +34,11 @@ Fast DDS 读取 XML 前会核对真实文件路径。面板在 `/dev/shm` 创建
 
 面板独立采集同戳样本，用帧龄上界复核左臂点动和停稳。腰膝使用独立的只读 Cora 进程 `torso_time.py`。它复用本机 c8808afb 安装包的 `torso_clock.BodyClock`，只查 `torso/manager` 的 status，校验唯一服务、客户端及请求编号、原始 RTPS 回包，沿用已核验的专网网卡白名单。与 ROS 2 Jazzy 隔离加载两套 DDS 库。失败时清空数据，丢弃失效客户端，重新发现后须取得两次有效观测。代码或依赖摘要变动、源戳倒退、校时中断时锁定。腰膝反馈只用于姿态和静止检查。
 
-左手 `measured` 表示 Control 采用测量源戳。本机参考源码 `../ref/mc-control/app/plugins/physical/g3_hand.hpp` 的 `g3Components` 和 `onStatus` 以及 `xw5800_system.cpp` 的接收分支支持 GD 461 和 LKS 562。左侧 GD 组件 9 具备四槽映射，LKS 组件 11、12 分别对应协议槽 0–1、2–3。不能由此确定现场每帧、每槽的实际来源，仍须核对运行版本、样本来源与各板授时状态、应答年龄和误差上界。面板检查 Control 报告校时、左手健康、包含左手同步配置和近期同步应答，再检查源戳微秒精度、递增、发送与接收顺序。同步计数由多个板卡共用，无法据此确认左手板的最大时钟误差；缺少 G3 独立同步误差上界的反馈不进入控制或停稳判断。单独点动左臂无需 G3 开闭行程标定。现场若提供左手板同步误差上界及对应检查接口，须先实现并验证其对测量时延上界的约束，才能使用该时间来源。
+左手 `measured` 表示 Control 采用测量源戳。Control 的 `g3_hand` 插件 `g3Components`/`onStatus` 与 `xw5800_system.cpp` 接收分支支持 GD 461 和 LKS 562。左侧 GD 组件 9 具备四槽映射，LKS 组件 11、12 分别对应协议槽 0–1、2–3。不能由此确定现场每帧、每槽的实际来源，仍须核对运行版本、样本来源与各板授时状态、应答年龄和误差上界。面板检查 Control 报告校时、左手健康、包含左手同步配置和近期同步应答，再检查源戳微秒精度、递增、发送与接收顺序。同步计数由多个板卡共用，无法据此确认左手板的最大时钟误差；缺少 G3 独立同步误差上界的反馈不进入控制或停稳判断。单独点动左臂无需 G3 开闭行程标定。现场若提供左手板同步误差上界及对应检查接口，须先实现并验证其对测量时延上界的约束，才能使用该时间来源。
 
 ## 左臂和左手模型
 
-本机模型为 `../ref/mc-motion/app/models/xw5800_2c_g3/arm_left_g3/arm_left_g3_body_guard.urdf`，SHA-256 为 `b872db9b03be88a4ec657364afec552f0a7161cfecaf832ce9c77dc299e63909`。与面板锁定的 `openpi-drawer/examples/xw5800_bridge/joint_bounds.py` 一致，`joint1…7` 按序对应 `arm_left_link1_joint…arm_left_link7_joint`，绕各自局部 +Z 转动。V1.5 的 `tool_fixed` 相对 `link7` 平移为 (0, −0.05462, 0) m，RPY 为 (1.5708, 0, 0) rad。旧 `../ref/xw5800_2c_urdf/assemblies/arm_left_g3.urdf` 的 J2 下限和 J7 上限不同。面板沿用 Motion 配套的运动学与在线限位检查。
+左臂模型 URDF 为 `arm_left_g3_body_guard.urdf`，SHA-256 为 `b872db9b03be88a4ec657364afec552f0a7161cfecaf832ce9c77dc299e63909`。与面板锁定的 `joint_bounds.py` 一致，`joint1…7` 按序对应 `arm_left_link1_joint…arm_left_link7_joint`，绕各自局部 +Z 转动。V1.5 的 `tool_fixed` 相对 `link7` 平移为 (0, −0.05462, 0) m，RPY 为 (1.5708, 0, 0) rad。旧版 `arm_left_g3.urdf` 的 J2 下限和 J7 上限不同。面板沿用 Motion 配套的运动学与在线限位检查。
 
 | 面板槽 | 功能 | Motion 模型关节 | 左手反馈与命令 | 面板上限 rad，未扣余量 |
 |---|---|---|---|---|
@@ -55,11 +55,11 @@ Control 管理端须确认空闲、代号 0 和停止保持。控制器统计中
 
 实机 HTTP 层只允许左臂和手部的单步方向。即便下层报告腰膝可用，实机页也会拒绝。停止期间 `stop_status` 为 `pending`，执行器无法确认交还时为 `unconfirmed`。仅在本页这次取消收到与持有代号一致的 last_release_generation 和连续停稳反馈时为 `confirmed`。其余情况为 null，不能从停止按钮、页面已锁定或无在途动作推断设备已经停稳。交还后若观测到运动、控制权变化或反馈中断，停稳检查失败。
 
-G3 命令以最近 250 ms 内至多 400 条有效机械臂反馈估计机器人时间，取源戳减接收单调时间的最大值，与工位客户端采用同一估算方式。命令在最后一次准入复查后打戳，提前 24 ms。原有源戳、接收戳和本机时钟检查继续生效。若现场时钟基准不一致或延迟过大，仍须保持锁定，不能据此证明控制端实际收到的提前量。
+G3 命令以最近 250 ms 内至多 400 条有效机械臂反馈估计机器人时间，取源戳减接收单调时间的最大值，与实机客户端采用同一估算方式。命令在最后一次准入复查后打戳，提前 24 ms。原有源戳、接收戳和本机时钟检查继续生效。若现场时钟基准不一致或延迟过大，仍须保持锁定，不能据此证明控制端实际收到的提前量。
 
-- `live_start.py` 使用 `live_transport.station_link()`，在 DDS 初始化前后复核同一网卡和 IPv4 地址。Fast DDS 采用单接口 UDPv4、Domain 0。单步模式运行中一旦检测到网卡或地址变化，或无法核验链路，本次进程持续锁定，即使原路径恢复也须重新核验工位并重启面板。SSH 可达不能证明 ROS 可达。入口只监听本机回环。网络与图像细节见 CAMERAS.md。
+- `live_start.py` 使用 `live_transport.station_link()`，在 DDS 初始化前后复核同一网卡和 IPv4 地址。Fast DDS 采用单接口 UDPv4、Domain 0。单步模式运行中一旦检测到网卡或地址变化，或无法核验链路，本次进程持续锁定，即使原路径恢复也须重新核验实机并重启面板。SSH 可达不能证明 ROS 可达。入口只监听本机回环。网络与图像细节见 CAMERAS.md。
 - `live_server.py` 在正式入口挂接执行器，检查人工限时许可、会话、Origin、Cookie、序号、唯一 ID 与请求时延。网页禁止 enable/reset。GET /api/state 建立会话，后续状态和两路帧携带 X-Panel-Session。POST /api/command 只接受 session、id、seq、action、step。忙时拒绝第二步。
-- `live_backend.py` 验证唯一来源、递增源戳、DDS 接收与本机时钟，数值年龄上限 250 ms。额外记录前一帧以判静止。腕距表改用同摘要的长期文件 `../arm_client/wrist_distance_map.npz`，SHA-256 为 `98c516533ccb11d54036e9cc5f003f055c4ed76f8e95950bcff6d1d641824f36`。数学源固定到本机 openpi-drawer 的 6fc9a614 对应副本，加载前验摘要。
+- `live_backend.py` 验证唯一来源、递增源戳、DDS 接收与本机时钟，数值年龄上限 250 ms。额外记录前一帧以判静止。腕距表为 `wrist_distance_map.npz`（默认 `vendor/wrist_distance_map.npz`，可用 `XW5800_PANEL_WRIST_MAP` 指定），SHA-256 为 `98c516533ccb11d54036e9cc5f003f055c4ed76f8e95950bcff6d1d641824f36`。数学源固定到 openpi-drawer 6fc9a614 对应副本，加载前验摘要。
 - `live_station.py` 负责实际 ROS MotionControl 消息、准入、单步、撤销和停稳确认。复用 `live_step.Planner`。之前的直接臂伺服适配没有接入网页。只允许固定的 /motion/status、/motion/cartesian_goal、/motion/operation 和 /control/manager。审核状态包括交接阶段、owner、generation、held、readiness、左手回零、故障、急停和在线限位。现场 ROS 服务应答需要满足单次 120 ms、整次准入 220 ms，历史慢链路可能无法通过。反馈和服务均须满足，单靠摄像头不能放行。
 - `checks/wiring_backend_test.py` 通过正式入口、替身终端、临时回环 HTTP、合成反馈、实际数学运算与内存 ROS 消息验证，禁止真实 ROS、外部子进程及非回环连接。
 
@@ -72,13 +72,13 @@ G3 命令以最近 250 ms 内至多 400 条有效机械臂反馈估计机器人�
 
 ## 本机标定记录
 
-在正式模式未授权只读状态展开「现场验收」，按[分组核验说明](FIELD.md)在笔记本上采集和审查证据。只能由工位验收人员核实后登记同目录的 `station-calibration.json`，必须为本机用户私有普通文件。网页没有写入或切换参数的接口。
+在正式模式未授权只读状态展开「现场验收」，按[分组核验说明](FIELD.md)在笔记本上采集和审查证据。只能由现场验收人员核实后登记同目录的 `station-calibration.json`，必须为本机用户私有普通文件。网页没有写入或切换参数的接口。
 
-- 公共字段为 control 版本 0.5.20、frame 为 left_base_link、arm_names 和 hand_names 与上表逐项一致、review 指向工位验收记录。每组独立清单已核对 interlock.json，无需重复填写 interlock_review。
-- arm 可选，包含 disconnect_stop_ms 实测独立制动时间和 motion_review 规划及保护验收记录。hand 可选，包含 open_rad、closed_rad 四槽实测值和 hold_review 保持及制动记录。未提供某组则该组禁用。正式入口会重新核对独立记录、摘要和分组实测，不能用历史默认值代替工位测量。
+- 公共字段为 control 版本 0.5.20、frame 为 left_base_link、arm_names 和 hand_names 与上表逐项一致、review 指向实机验收记录。每组独立清单已核对 interlock.json，无需重复填写 interlock_review。
+- arm 可选，包含 disconnect_stop_ms 实测独立制动时间和 motion_review 规划及保护验收记录。hand 可选，包含 open_rad、closed_rad 四槽实测值和 hold_review 保持及制动记录。未提供某组则该组禁用。正式入口会重新核对独立记录、摘要和分组实测，不能用历史默认值代替实机测量。
 - 本次未创建正式记录。只在临时隔离目录验证读取、权限与超时拒绝。双画面与时钟、真实 Wi-Fi 路径、现场版本、接管与停稳均未验证。现场不能据此开始点动。
 
-- 每组还须在该组字段中登记 review_sha256，绑定 evidence/arm 或 evidence/hand 的 review.json 原始摘要。公共字段 station、motion_instance、contract、collision_model、pose_source 要与原件一致。资料不全或篡改时启动拒绝准入，不得使用模拟记录。实际工位、硬件身份和当前执行版本须由现场人员独立核验，Motion 实例号与合同摘要均不能证明资产身份。
+- 每组还须在该组字段中登记 review_sha256，绑定 evidence/arm 或 evidence/hand 的 review.json 原始摘要。公共字段 station、motion_instance、contract、collision_model、pose_source 要与原件一致。资料不全或篡改时启动拒绝准入，不得使用模拟记录。实际实机、硬件身份和当前执行版本须由现场人员独立核验，Motion 实例号与合同摘要均不能证明资产身份。
 - 左臂使用 posture.json 受审膝腰姿态范围。旧方向映射 left_base_q_panel_xyzw 会被拒绝。G3 准入要求在线手型与四槽限位匹配审核记录。缺少 G3 在线限位时仍会拒绝手部点动。更新记录后须重新审核并重启，不热切换。
 
 ## 页面布局与实时曲线

@@ -36,7 +36,7 @@ def check_stop(rows: list[dict], station: str, group: str, event: str) -> tuple[
             and r["clock_id"] == clock
             and r["interlocked"] is True
             and r["takeover"] is False,
-            "工位、路径、操作、时钟或独占状态不符",
+            "实机、路径、操作、时钟或独占状态不符",
         )
         t = r["t_ns"]
         require(
@@ -92,7 +92,7 @@ def review(folder: Path, group: str, *, expected_sha256: str | None = None) -> d
     manifest = json.loads(content, object_pairs_hook=unique_keys)
     require(group in PATHS and type(manifest) is dict, "验收对象不符")
     station = manifest["station"]
-    require(type(station) is str and station.strip(), "缺少工位身份")
+    require(type(station) is str and station.strip(), "缺少实机身份")
     identity = ["motion_instance", "contract", "collision_model"]
     if group == "hand":
         identity.append("hand_model")

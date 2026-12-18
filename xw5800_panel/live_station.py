@@ -53,7 +53,7 @@ class Approval:
             motion.get("instance_id") == self.motion_instance
             and motion.get("interface_version") == 2
             and fields(control).get("contract") == self.contract,
-            "工位 Motion 实例、接口或 Control 限位合同变化",
+            "实机 Motion 实例、接口或 Control 限位合同变化",
         )
 
     def check_collision(self, motion):
@@ -85,7 +85,7 @@ def checked_record(doc, group):
     record = review(SITE.parent / "evidence" / group, group, expected_sha256=digest)
     manifest = record["manifest"]
     for key in ("station", "motion_instance", "contract", "collision_model"):
-        require(type(doc[key]) is str and doc[key].strip() and doc[key] == manifest[key], "工位或验收版本不符 " + key)
+        require(type(doc[key]) is str and doc[key].strip() and doc[key] == manifest[key], "实机或验收版本不符 " + key)
     require(manifest["pose_source"] == doc.get("pose_source", "left_base_link"), "验收末端来源不符")
     return record
 
@@ -93,7 +93,7 @@ def checked_record(doc, group):
 def calibration():
     """The arm always uses its own base axes. Only G3 uses calibrated strokes."""
     blocked = BLOCKERS.copy()
-    blocked["arm"] = "缺少工位记录及末端目标停止、断链制动验收"
+    blocked["arm"] = "缺少实机记录及末端目标停止、断链制动验收"
     blocked["hand"] = "缺少本站 G3 开闭实测及独占停稳验收"
     if not SITE.exists():
         return None, None, blocked, None, "left_base_link"
@@ -113,9 +113,9 @@ def calibration():
         and doc["frame"] == "left_base_link"
         and tuple(doc["arm_names"]) == ARM_NAMES
         and tuple(doc["hand_names"]) == G3,
-        "标定工位或代次不符",
+        "标定实机或代次不符",
     )
-    require(type(doc["review"]) is str and doc["review"].strip(), "缺少工位验收记录")
+    require(type(doc["review"]) is str and doc["review"].strip(), "缺少实机验收记录")
     basis = strokes = posture = tolerance = bounds = model = None
     if "arm" in doc:
         arm = doc["arm"]

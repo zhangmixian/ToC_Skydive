@@ -21,7 +21,7 @@ NEED = {
     "arm": "腰膝姿态、末端目标停止与断链实测",
     "hand": "G3 四槽开闭及限位、保持停止与断链实测",
 }
-COMMON = "工位资产号、排他联锁记录和独立见证的原始记录"
+COMMON = "实机资产号、排他联锁记录和独立见证的原始记录"
 
 
 def capture(label: str) -> None:
@@ -41,7 +41,7 @@ def capture(label: str) -> None:
         conn.close()
     require(len({v["frame"] for v in rows}) == 1, "采集中坐标系改变")
     for key, tol in (("arm_joints", 0.001), ("hand_rad", 0.002), ("torso", math.degrees(0.002))):
-        require(all(delta(v[key], rows[0][key]) <= tol for v in rows), key + " 采样不稳定，请先核实工位状态")
+        require(all(delta(v[key], rows[0][key]) <= tol for v in rows), key + " 采样不稳定，请先核实实机状态")
     for name in ("head", "wrist"):
         counts = [row["camera_status"][name]["frames"] for row in rows]
         require(counts[-1] > counts[0], name + " 画面未更新")

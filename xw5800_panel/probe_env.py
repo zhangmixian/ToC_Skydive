@@ -123,7 +123,7 @@ def collect() -> dict:
         "foxglove_msgs": ros / "lib/python3.12/site-packages/foxglove_msgs/msg/_compressed_video.py",
         "rmw_fastrtps_cpp": ros / "lib/librmw_fastrtps_cpp.so",
     }
-    torso_default = Path.home() / ".local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer"
+    torso_default = ROOT / "vendor/openpi-drawer"
     runtime_default = ROOT / "vendor/runtime"
     runtime = Path(os.environ.get("XW5800_PANEL_RUNTIME") or runtime_default).expanduser()
     av_default = runtime / "av/__init__.py"
