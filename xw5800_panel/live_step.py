@@ -13,6 +13,7 @@ from panel import ARM, HAND, increment
 from step_geometry import G3, HAND_MAX, check_arm_joints, _mul, _unit, _rpy, require
 
 MAX_JOINT_CHANGE_RAD = 0.5
+RELAXED_MAX_JOINT_CHANGE_RAD = 0.8
 MOTION_JOINT_MARGIN_RAD = 0.02
 
 

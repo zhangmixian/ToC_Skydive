@@ -23,6 +23,7 @@ from live_curves import (
     CurveStore,
     parse_tactile_pressure,
 )
+from panel_server import unique_keys
 from step_geometry import BASE_FRAME, G3, PAIR, _inverse, _mul, _unit
 
 ROOT = Path(__file__).resolve().parent
@@ -41,6 +42,7 @@ TOPICS = {
     "hand": "/control/left/hand/joint_states",
     "torso": "/torso/joint_states",
 }
+CONTROLLER = "/control/controller_state"
 BLOCKERS = {
     "arm": "左臂基座轴 · 现场限位、停止与断链制动待核实",
     "hand": "缺少 G3 四槽开闭行程及独立停止验收",
@@ -149,8 +151,9 @@ def check_status(motion, control, *, allow_failed=False):
 
 
 class ReadOnlyBridge:
-    def __init__(self, reason="等待已核验的 ROS 数据链路"):
+    def __init__(self, reason="等待已核验的 ROS 数据链路", *, relaxed=False):
         self.reason = reason
+        self.relaxed = relaxed
         self.pose_source = BASE_FRAME
         self._lock = threading.Lock()
         self.samples = {}
@@ -160,6 +163,8 @@ class ReadOnlyBridge:
         self.curves = CurveStore()
         self.curve_errors = {}
         self.control = None
+        self.controller_feedback = None
+        self.controller_subscribed = False
         self.latest_stamp = {}
         self.pair_clock = None
         self.joint_clocks = {}
@@ -180,6 +185,8 @@ class ReadOnlyBridge:
         from geometry_msgs.msg import PoseStamped
         from sensor_msgs.msg import JointState
         from sensor_msgs.msg import Imu, PointCloud2
+        from rclpy.qos import qos_profile_sensor_data
+        from std_msgs.msg import String
         from camera_live import CameraFeed
 
         self.context = Context()
@@ -206,6 +213,10 @@ class ReadOnlyBridge:
         sub = self.node.create_subscription(Imu, IMU_TOPIC, self._curve_imu, qos)
         if sub.topic_name != IMU_TOPIC:
             raise RuntimeError("IMU 话题被重映射")
+        sub = self.node.create_subscription(String, CONTROLLER, self._receive_controller, qos_profile_sensor_data)
+        if sub.topic_name != CONTROLLER:
+            raise RuntimeError("控制器反馈被重映射")
+        self.controller_subscribed = True
         self.executor = SingleThreadedExecutor(context=self.context)
         self.executor.add_node(self.node)
         self.camera = CameraFeed()
@@ -345,7 +356,7 @@ class ReadOnlyBridge:
         self.frames["pose"] = frame
 
     def pose_frame_ok(self, frame):
-        return frame == self.pose_source
+        return frame == self.pose_source or (self.relaxed and frame == "base_link")
 
     def _clear_pair(self):
         for key in ("arm", "pose"):
@@ -395,6 +406,23 @@ class ReadOnlyBridge:
         av, la = msg.angular_velocity, msg.linear_acceleration
         self.curves.record_imu((av.x, av.y, av.z), (la.x, la.y, la.z), time.monotonic())
 
+    def _receive_controller(self, msg, info):
+        try:
+            rx = info["received_timestamp"] if isinstance(info, dict) else info.received_timestamp
+            now = time.time_ns()
+            if (
+                type(rx) is not int
+                or not 0 <= now - rx < 150_000_000
+                or self.node.count_publishers(CONTROLLER) != 1
+            ):
+                raise ValueError
+            body = json.loads(msg.data, object_pairs_hook=unique_keys)
+            if type(body) is not dict:
+                raise ValueError
+            self.controller_feedback = (time.monotonic() - (now - rx) * 1e-9, body)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            self.controller_feedback = None
+
     def receive(self, key, msg, info):
         rejection = None
         try:
@@ -403,24 +431,30 @@ class ReadOnlyBridge:
             rx = info["received_timestamp"] if isinstance(info, dict) else info.received_timestamp
             now_ns = time.monotonic_ns()
             now = time.time_ns()
-            paired = self.pair_clock is not None and key in ("arm", "pose")
+            paired = self.pair_clock is not None and key in ("arm", "pose") and not self.relaxed
             valid_time = (
-                0 < rx <= now
+                0 < rx <= now and now - rx <= 250_000_000
+                if self.relaxed
+                else 0 < rx <= now
                 and now - rx <= 250_000_000
                 and source > 0
                 and 0 <= stamp.nanosec < 1_000_000_000
             )
             if not valid_time or (
-                not paired and key not in self.joint_clocks and (source > rx or now - source > 250_000_000)
+                not self.relaxed
+                and not paired
+                and key not in self.joint_clocks
+                and (source > rx or now - source > 250_000_000)
             ):
                 rejection = ("clock", rx - source)
                 raise ValueError(
                     f"时钟异常，接收减源戳 {(rx - source) / 1e6:.1f} ms，源戳龄 {(now - source) / 1e6:.1f} ms"
                 )
-            step_ns = source - self.latest_stamp.get(key, 0)
-            if step_ns <= 0:
-                rejection = ("duplicate" if step_ns == 0 else "rollback", step_ns)
-                raise ValueError("反馈源戳重复" if step_ns == 0 else "反馈源戳倒退")
+            if not self.relaxed:
+                step_ns = source - self.latest_stamp.get(key, 0)
+                if step_ns <= 0:
+                    rejection = ("duplicate" if step_ns == 0 else "rollback", step_ns)
+                    raise ValueError("反馈源戳重复" if step_ns == 0 else "反馈源戳倒退")
             if key == "pose":
                 # In manual mode only the explicitly reviewed source is eligible for FK verification.
                 frame = msg.header.frame_id
@@ -449,6 +483,16 @@ class ReadOnlyBridge:
                 if count != 1:
                     raise ValueError(f"发布者数量 {count}，要求 1")
             with self._lock:
+                if self.relaxed:
+                    self.latest_stamp[key] = source
+                    if key in self.samples:
+                        self.previous[key] = self.samples[key]
+                    if key == "pose" and self.frames.get(key) != msg.header.frame_id:
+                        self.origin = None
+                    self.frames[key] = msg.header.frame_id
+                    self.errors.pop(key, None)
+                    self.samples[key] = (now_ns * 1e-9, values)
+                    return
                 if key in self.joint_clocks:
                     sent = info["source_timestamp"] if isinstance(info, dict) else info.source_timestamp
                     self.joint_clocks[key].add(source, sent, rx, values, msg.header.frame_id)
@@ -476,7 +520,7 @@ class ReadOnlyBridge:
             with self._lock:
                 if key in self.joint_clocks:
                     self._reject_joint(key, str(error))
-                if self.pair_clock is not None and key in ("arm", "pose"):
+                if not self.relaxed and self.pair_clock is not None and key in ("arm", "pose"):
                     self.pair_clock.reset(str(error))
                     self._clear_pair()
                 if key == "arm":

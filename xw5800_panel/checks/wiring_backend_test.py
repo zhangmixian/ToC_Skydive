@@ -208,7 +208,7 @@ class Robot:
             assert name == "/motion/cartesian_goal" and self.generation == "0"
             assert args["frame"] == "base_link" and 300 <= args["duration_ms"] <= 600000
             self.durations.append(args["duration_ms"])
-            limit = ls.MAX_JOINT_CHANGE_RAD
+            limit = ls.RELAXED_MAX_JOINT_CHANGE_RAD if getattr(self.b, "relaxed", False) else ls.MAX_JOINT_CHANGE_RAD
             assert "right" not in args and "trajectory" not in args and args["max_joint_change_rad"] == limit
             assert args["request_id"] == req.request_id
             xyz, quat = args["left"]["position"], args["left"]["orientation"]
@@ -260,6 +260,57 @@ class Robot:
         return result
 
 
+class FakeGateway:
+    def __init__(self, robot):
+        self.robot = robot
+
+    def motion(self, method, request, *, read=False):
+        if method == "motion/hand_jog":
+            return self.robot.hand_jog(request)
+        if method == "motion/stop":
+            return self.robot.hand_stop()
+        services = {"motion/status": ls.STATUS, "motion/cartesian_goal": ls.MOVE, "motion/operation": ls.OP}
+        req = NS(request_id=request.get("request_id", ""), arguments_json=json.dumps(request))
+        res = self.robot.call(services[method], req).result()
+        data = json.loads(res.result_json)
+        if res.status_code not in (200, 202):
+            raise RuntimeError(json.dumps(data))
+        return data if method == "motion/status" else data | {"status_code": res.status_code}
+
+    def manager(self, action, value):
+        req = NS(request_id="", arguments_json=json.dumps(dict(action=action, value=value)))
+        res = self.robot.call(ls.MANAGER, req).result()
+        return json.loads(res.result_json)
+
+    def available(self, method):
+        return True
+
+
+def _robot_hand_jog(self, request):
+    assert self.generation == "0"
+    self.operation = request["request_id"]
+    self.op_kind = "hand"
+    self.motion = "in_progress"
+    self.owner = "hand_jog:" + self.operation
+    self.generation = "77"
+    self.hand_goal = np.array(request["target"], dtype=float)
+    self.until = time.monotonic() + 0.08
+    self.calls.append("hand")
+    time.sleep(0.01)
+    return dict(operation_id=self.operation, state="accepted", status_code=202)
+
+
+def _robot_hand_stop(self):
+    if self.motion == "in_progress":
+        self.motion = "failed"
+    self.owner, self.generation = "none", "0"
+    return dict(status_code=200)
+
+
+Robot.hand_jog = _robot_hand_jog
+Robot.hand_stop = _robot_hand_stop
+
+
 class Suite(unittest.TestCase):
     def setUp(self):
         self.robot = Robot()
@@ -287,7 +338,7 @@ class Suite(unittest.TestCase):
     def post(self, action, seq):
         return self.call(dict(id=uuid4().hex, step="fine", seq=seq, session=self.key, action=action))
 
-    def launch(self, cal=(BASIS, STROKES, dict(torso="独立腰膝未核准")), source="left_base_link"):
+    def launch(self, cal=(BASIS, STROKES, dict(torso="独立腰膝未核准")), source="left_base_link", relaxed=False):
         started = threading.Event()
         run = live_server.LiveHTTPServer.serve_forever
 
@@ -313,7 +364,7 @@ class Suite(unittest.TestCase):
             def __iter__(self):
                 return lines()
 
-        approval = ls.Approval(
+        approval = None if relaxed else ls.Approval(
             "test", "test", "model", "test-hand", (-0.2, -0.3), (0.001, 0.001), ((0, 1.4),) * 4, "fixture"
         )
         for p in (
@@ -322,6 +373,7 @@ class Suite(unittest.TestCase):
             patch("live_start.clean_environment"),
             patch("live_start.route", side_effect=lambda: self.robot.link),
             patch.object(ls, "calibration", return_value=(*cal, approval, source)),
+            patch.object(ls, "Gateway", lambda *args, **kwargs: FakeGateway(self.robot)),
             patch.object(live_server.LiveHTTPServer, "serve_forever", mark),
             patch.object(sys, "argv", ["serve-live", "--port", "0", "--allow-steps"]),
             patch.object(sys, "stdin", Terminal()),
@@ -633,6 +685,26 @@ class Suite(unittest.TestCase):
         status, state = self.post("x+", state["seq"])
         self.assertEqual(status, 200, state)
         self.assertEqual(self.robot.calls[-1], "move")
+
+    def test_uncalibrated_formal_mode_uses_relaxed_controls(self):
+        self.robot.pose_source = "base_link"
+        state = self.launch(cal=(None, None, ls.BLOCKERS), relaxed=True)
+        self.assertTrue(state["ready"], state)
+        self.assertFalse(state["enabled"])
+        self.line = "enable " + self.key[:8]
+        self.input.set()
+        time.sleep(0.04)
+        state = self.call()[1]
+        self.assertTrue(state["enabled"], state)
+        self.assertIn("x+", state["available"])
+        self.assertIn("thumb+", state["available"])
+        self.assertNotIn("hand_reset", state["available"])
+        status, state = self.post("x+", state["seq"])
+        self.assertEqual(status, 200, state)
+        self.assertEqual(self.robot.calls[-1], "move")
+        status, state = self.post("thumb+", state["seq"])
+        self.assertEqual(status, 200, state)
+        self.assertEqual(self.robot.calls[-1], "hand")
 
     def test_retries_short_motion_duration(self):
         seq = self.arm()

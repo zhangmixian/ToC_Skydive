@@ -70,11 +70,13 @@ export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 
 ### 2.4 正式模式启动与授权
 
-正式单步需要 `station-calibration.json`、独立验收记录和 `evidence/arm` / `evidence/hand` 的签核原件，流程见 [FIELD.md](FIELD.md) 与 [PROTOCOL.md](PROTOCOL.md)。满足条件后，在本机交互终端启动：
+先在本机交互终端启动：
 
 ```bash
 ./serve-live --allow-steps
 ```
+
+如果存在 `station-calibration.json` 及 `evidence/arm` / `evidence/hand` 的签核原件，面板按正式验收记录逐项核对（流程见 [FIELD.md](FIELD.md) 与 [PROTOCOL.md](PROTOCOL.md)）；如果没有任何标定/验收文件，面板会打印警告并以**放宽准入**运行：左臂默认基座轴、手部开闭行程取自 Motion `hand_tune.grip_hand`（通过 Gateway `motion/hand_jog` 执行），跳过现场验收、姿态、碰撞登记和左手时基检查，但保留终端授权、工位网络、Control/Motion 独占、关节限位、FK/IK、腕距和停止保护。
 
 浏览器打开 <http://127.0.0.1:8766/>。页面初始只读/锁定，不能直接点网页启用；读取页面会话前 8 位，在本机交互终端输入：
 
@@ -92,7 +94,7 @@ lock
 - 用户停止/取消或停止/交还未确认（`Unconfirmed`）进入锁定，页面不提供网页“清除异常”或接管按钮；需要现场按验收流程核对后重新启动/授权。
 - 页面“停止本页”只针对本页在途动作，不是硬件急停。
 
-正式模式使用 DDS 控制接口（`/motion/*`、`/control/manager`）和终端授权，不提供 bench、只读预览或网页免授权模式。
+正式模式使用终端授权，不提供 bench、只读预览、网页免授权、接管或清除异常按钮。已验证的正式验收记录存在时走严格 DDS 控制路径；缺少标定/验收记录时自动使用上述放宽回退。
 
 ### 2.5 从 Mac 等另一台电脑打开页面
 

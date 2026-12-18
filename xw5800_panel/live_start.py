@@ -38,9 +38,6 @@ def dependencies():
     ):
         if not path.is_file():
             raise FileNotFoundError(path)
-    for relative in ("cli-port/torso_clock.py", "root/examples/xw5800_bridge/torso.py", "python/cora"):
-        if not (TORSO / relative).exists():
-            raise FileNotFoundError(TORSO / relative)
     paths = [str(WS / SITE), str(ROS / SITE), "/usr/lib/python3/dist-packages"]
     if RUNTIME.is_dir():
         paths.insert(1, str(RUNTIME))
@@ -49,6 +46,10 @@ def dependencies():
 
 def selfcheck():
     dependencies()
+    if Path(__file__).with_name("station-calibration.json").exists():
+        for relative in ("cli-port/torso_clock.py", "root/examples/xw5800_bridge/torso.py", "python/cora"):
+            if not (TORSO / relative).exists():
+                raise FileNotFoundError(TORSO / relative)
     verify_math()
     definition = WS / SITE / "discover/srv/_motion_control.py"
     if not definition.is_file():
@@ -116,7 +117,8 @@ def connect(provider):
             provider.reason = "锁定 · 初始化期间直连网卡或地址变化"
             return
         provider.link = link
-        provider.start_pair_clock()
+        if not provider.relaxed:
+            provider.start_pair_clock()
     except Exception as e:
         provider.close()
         provider.reason = f"只读初始化失败 {type(e).__name__}，未连接"

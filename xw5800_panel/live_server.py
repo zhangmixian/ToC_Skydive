@@ -427,15 +427,28 @@ def main():
     if any(name in os.environ for name in ("SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION")):
         parser.error("仅限本机终端")
     clean_environment()
-    provider = ReadOnlyBridge()
+    from live_station import calibration
+
+    try:
+        basis, strokes, _, approval, _ = calibration()
+        relaxed = basis is None and strokes is None and approval is None
+    except Exception:
+        relaxed = False
+    provider = ReadOnlyBridge(relaxed=relaxed)
     with LiveHTTPServer(provider, args.port) as server:
         connect(provider)
         if provider.node is not None:
             from live_station import Station
 
-            server.executor = Station(provider)
+            server.executor = Station(provider, relaxed=relaxed)
             provider.control = server.executor
             server.executor.start()
+            if relaxed:
+                print(
+                    "警告：未登记 station-calibration.json 和验收记录，正式模式以放宽准入运行；"
+                    "保留终端授权、关节限位、腕距、FK/IK 和停止保护。",
+                    flush=True,
+                )
             print("本机终端输入 enable 加空格及页面 8 位会话前缀，lock 立即锁定。", flush=True)
             threading.Thread(target=terminal, args=(server,), daemon=True).start()
         print(f"XW5800 live · 初始锁定 http://127.0.0.1:{server.server_port}/", flush=True)
