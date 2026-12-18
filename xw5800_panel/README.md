@@ -5,7 +5,7 @@
 | 入口 | 默认地址 | 用途 |
 |---|---|---|
 | `./serve` | <http://127.0.0.1:8765/> | 离线模拟左臂与左手 G3，不需要 ROS 或机器人 |
-| `./serve-live` | <http://127.0.0.1:8766/> | 实机只读预览 / 单步控制，需要工位网络和 ROS 2 |
+| `./serve-live` | <http://127.0.0.1:8766/> | 实机只读预览 / 单步控制，需要实机网络和 ROS 2 |
 
 ## 1. 运行模拟页面
 
@@ -23,12 +23,12 @@ chmod +x serve serve-live
 
 - Linux（开发环境为 Ubuntu 24.04，系统 Python 3.12）
 - `/opt/ros/jazzy`：ROS 2 Jazzy，包含 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs` 和 Fast DDS
-- 工位专网连接：本机必须有且仅有一个接口拥有 `192.168.25.0/24` 地址，到 `192.168.25.10` 为直连路由。默认网卡白名单是 `enp131s0` 和 `wlp132s0f0`；网卡名不同时设置 `XW5800_PANEL_IFACES`（逗号分隔）。面板拒绝经网关、SSH 转发或隧道的连接。
-- 以下工位资产不随仓库提供，必须本机提供并指定路径：
+- 实机专网连接：本机必须有且仅有一个物理网卡拥有 `192.168.25.0/24` 地址，到 `192.168.25.10` 为直连路由。面板自动识别满足条件的唯一物理网卡，不依赖固定网卡名；如需限定只允许某张网卡，可设置 `XW5800_PANEL_IFACES`（逗号分隔）。面板拒绝经网关、SSH 转发、隧道或虚拟网卡的连接。
+- 以下实机运行资产不随仓库提供，必须本机提供并指定路径：
 
 | 环境变量 | 指向 | 说明 |
 |---|---|---|
-| `XW5800_PANEL_WRIST_MAP` | `wrist_distance_map.npz` | 工位左臂腕距表；默认找 `vendor/wrist_distance_map.npz` |
+| `XW5800_PANEL_WRIST_MAP` | `wrist_distance_map.npz` | 左臂腕距表；默认找 `vendor/wrist_distance_map.npz` |
 | `XW5800_PANEL_MOTION_WS` | `motion_client/ws/install` | MotionControl 定义的 ROS 安装目录；默认找 `vendor/motion_client/ws/install` |
 | `XW5800_PANEL_RUNTIME` | 含 `av`、`PIL`、`numpy` 的 Python 3.12 依赖目录 | **不会自动下载**；默认找 `vendor/runtime` |
 | `XW5800_PANEL_AV` | `.../av/__init__.py` | 可选；当 PyAV 不在 `XW5800_PANEL_RUNTIME` 下时单独指定 |
@@ -36,6 +36,19 @@ chmod +x serve serve-live
 | `XW5800_PANEL_BRIDGE` | `xw5800_bridge` 数学源码目录 | 可选；仓库已带 `vendor/xw5800_bridge`，一般不用设置 |
 
 仓库只携带面板源码、页面、离线测试、文档和 `vendor/xw5800_bridge/` 只读数学文件；`wrist_distance_map.npz`、MotionControl 安装、PyAV/Pillow/NumPy、现场标定 `station-calibration.json` 和 `evidence/` 验收记录都不提交。
+
+### 2.1.1 不同笔记本先采集本机信息
+
+笔记本的网卡名、接口号和现有地址可能不同。先在目标笔记本运行只读采集脚本：
+
+```bash
+cd xw5800_panel
+python3 probe_env.py
+# 保存完整 JSON
+python3 probe_env.py --json > env-$(hostname).json
+```
+
+采集内容包括 OS/Python、ROS 2 Jazzy 所需文件、所有 IPv4 网卡及状态、到 `192.168.25.10` 的路由、`station_link()` 校验结果、面板资产路径和当前 `XW5800_*` 环境变量。它不会向机器人发探测包，也不会修改网络。多台笔记本只需分别运行并保存结果，面板运行时会按本机实际情况自动识别网卡。
 
 ### 2.2 配置环境变量并离线检查
 
@@ -55,7 +68,7 @@ export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 
 ### 2.3 实机只读预览
 
-确认工位网络和现场安全后运行：
+确认实机网络和现场安全后运行：
 
 ```bash
 ./serve-live
@@ -69,7 +82,7 @@ export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 ./serve-live --allow-steps --bench
 ```
 
-`--bench` 必须和 `--allow-steps` 同时使用。它跳过现场验收、姿态和左手时基检查，仅开放左臂和左手 G3；保留工位直达网络检查、唯一服务、Motion/Control 空闲与交还、关节限位、FK/IK、腕距、停止保护和连续静止检查。
+`--bench` 必须和 `--allow-steps` 同时使用。它跳过现场验收、姿态和左手时基检查，仅开放左臂和左手 G3；保留实机直达网络检查、唯一服务、Motion/Control 空闲与交还、关节限位、FK/IK、腕距、停止保护和连续静止检查。
 
 打开页面后会自动取得当前页控制权，无需在终端输入授权码。多个页面同时打开时，同一时间只允许一个控制页；如果旧页面还占着控制，新页面顶部按钮显示为 **“接管本页”**，点击后当前前台页面接管，旧页面在下一次心跳失去控制。
 
@@ -138,12 +151,12 @@ node checks/live_ui_test.mjs
 node checks/live_ui_test.mjs --http
 ```
 
-实机相关测试需要按上文导出工位资产环境变量；测试只使用离线替身，不会连接真实机器人或发送 ROS 控制命令。需要额外环境的部分见 [LIVE.md](LIVE.md)。
+实机相关测试需要按上文导出运行资产环境变量；测试只使用离线替身，不会连接真实机器人或发送 ROS 控制命令。需要额外环境的部分见 [LIVE.md](LIVE.md)。
 
 ## 5. 常见问题
 
-- **`工位无专网直达路径` / `Gateway 超时`**：Linux 没接到工位 `192.168.25.0/24`，检查工位网线是否插在 `enp131s0`，用 `ip -br -4 addr show enp131s0` 和 `ip route get 192.168.25.10` 确认是直连 `dev enp131s0`，不能经默认网关。
+- **`实机无专网直达路径` / `Gateway 超时`**：Linux 没接到实机 `192.168.25.0/24`，先运行 `python3 probe_env.py` 查看网卡和路由；确认网线已插好、对应物理网卡有 `192.168.25.x/24` 地址，且 `ip route get 192.168.25.10` 直接显示该网卡（不能有 `gateway`/`via`）。若机器有多张网卡需要限定，设置 `XW5800_PANEL_IFACES=本机网卡名`。
 - **`PyAV is unavailable` / 缺少 Pillow/NumPy**：把对应 Python 3.12 运行时目录设为 `XW5800_PANEL_RUNTIME`，或用 `XW5800_PANEL_AV` 指定 `av/__init__.py`。
-- **缺少腕距表或 MotionControl 定义**：设置 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS`；仓库不包含这些工位资产。
+- **缺少腕距表或 MotionControl 定义**：设置 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS`；仓库不包含这些实机运行资产。
 - **页面显示“其他页面正在使用”**：另一个标签页/浏览器还占用控制，在当前前台页面点“接管本页”。
 - **页面显示异常锁定**：查看底部原因；bench 模式且显示“清除异常”时可点击，正式模式需按 `FIELD.md` 完成验收和授权。

@@ -43,7 +43,10 @@ class Routes(unittest.TestCase):
     def test_only_kernel_queries(self):
         for dev in (net.WIFI, net.CABLE):
             answers = [NS(stdout=json.dumps(x)) for x in path_data(dev)]
-            with patch.object(net.subprocess, "run", side_effect=answers) as invoke:
+            with (
+                patch.object(net, "_physical_interface", return_value=True),
+                patch.object(net.subprocess, "run", side_effect=answers) as invoke,
+            ):
                 self.assertEqual(net.route(), "192.168.25.88")
                 self.assertEqual(
                     [c.args[0] for c in invoke.call_args_list],
@@ -81,6 +84,7 @@ class Routes(unittest.TestCase):
             mutate(*data)
             with (
                 self.subTest(label=label),
+                patch.object(net, "_physical_interface", return_value=True),
                 patch.object(net, "_kernel", side_effect=data),
                 self.assertRaises(RuntimeError),
             ):
@@ -97,13 +101,14 @@ class Routes(unittest.TestCase):
         ):
             with (
                 self.subTest(address=address),
+                patch.object(net, "_physical_interface", return_value=True),
                 patch.object(net, "_kernel", side_effect=path_data(address=address)),
                 self.assertRaises(RuntimeError),
             ):
                 net.route()
 
-    def test_interface_override(self):
-        route_info, addresses, paths = path_data("enp0s31f6")
+    def test_auto_detects_any_physical_interface_and_optional_override(self):
+        route_info, addresses, paths = path_data("enx001122334455")
 
         def kernel(*args):
             return {
@@ -112,11 +117,17 @@ class Routes(unittest.TestCase):
                 ("route", "show", "table", "main"): paths,
             }[args]
 
-        with patch.object(net, "_kernel", side_effect=kernel):
+        with (
+            patch.object(net, "_kernel", side_effect=kernel),
+            patch.object(net, "_physical_interface", side_effect=lambda dev: dev == "enx001122334455"),
+        ):
+            self.assertEqual(net.route(), "192.168.25.88")
+            with patch.dict(os.environ, {"XW5800_PANEL_IFACES": "enp0s31f6"}):
+                with self.assertRaises(RuntimeError):
+                    net.route()
+            route_info, addresses, paths = path_data("tun0")
             with self.assertRaises(RuntimeError):
                 net.route()
-            with patch.dict(os.environ, {"XW5800_PANEL_IFACES": "enp0s31f6"}):
-                self.assertEqual(net.route(), "192.168.25.88")
 
     def test_errors_and_conflicting_configuration(self):
         for bad in (subprocess.TimeoutExpired("ip", 0.5), OSError(), NS(stdout="null"), NS(stdout="not-json")):
@@ -124,11 +135,15 @@ class Routes(unittest.TestCase):
                 net.route()
         create = Mock()
         with (
+            patch.object(net, "_physical_interface", return_value=True),
+            patch.object(net, "_wireless_interface", return_value=False),
             patch.object(net, "_kernel", side_effect=path_data(net.CABLE)),
             self.assertRaisesRegex(RuntimeError, "有线"),
         ):
             net.wifi_readonly(create)
         with (
+            patch.object(net, "_physical_interface", return_value=True),
+            patch.object(net, "_wireless_interface", return_value=True),
             patch.object(net, "_kernel", side_effect=path_data()),
             patch.dict(os.environ, ROS_STATIC_PEERS="fake"),
             self.assertRaisesRegex(RuntimeError, "冲突|混用"),
@@ -176,6 +191,7 @@ class Routes(unittest.TestCase):
                 "station_link",
                 side_effect=[(net.WIFI, "192.168.25.88"), (net.WIFI, "192.168.25.88"), (net.CABLE, "192.168.25.88")],
             ),
+            patch.object(net, "_wireless_interface", side_effect=lambda dev: dev == net.WIFI),
             self.assertRaisesRegex(RuntimeError, "有线"),
         ):
             net.wifi_readonly(lambda: feed)

@@ -21,7 +21,7 @@ chmod +x serve serve-live
 
 ### 2. 实机只读预览 / bench 调试
 
-实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）以及下面这些**未随仓库提交的工位资产**。从工位机器复制或使用本机已有目录，然后导出环境变量：
+实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）以及下面这些**未随仓库提交的实机运行资产**。从已有实机环境复制或使用本机已有目录，然后导出环境变量：
 
 ```bash
 cd ToC_Skydive/xw5800_panel
@@ -35,7 +35,7 @@ export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 ./serve-live --check
 ```
 
-`--check` 通过后，只在确认工位网络和物理急停后运行：
+`--check` 通过后，只在确认实机网络和物理急停后运行：
 
 ```bash
 ./serve-live                              # 只读预览
@@ -54,14 +54,25 @@ ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
 
 仓库只携带源码、页面、测试、文档以及 `vendor/xw5800_bridge/` 只读数学定义，不包含：
 
-- 工位腕距图 `wrist_distance_map.npz`：用 `XW5800_PANEL_WRIST_MAP` 指定；
+- 腕距图 `wrist_distance_map.npz`：用 `XW5800_PANEL_WRIST_MAP` 指定；
 - MotionControl 编译安装目录 `motion_client/ws/install`：用 `XW5800_PANEL_MOTION_WS` 指定；
 - PyAV / Pillow / NumPy 运行时：用 `XW5800_PANEL_RUNTIME` / `XW5800_PANEL_AV` 指定；
 - 腰膝校时用的 `openpi-drawer` 发布目录：默认取 `~/.local/share/openpi-drawer/releases/c8808afb/opt/openpi-drawer`，可用 `XW5800_PANEL_TORSO_CLOCK_ROOT` 覆盖；
 - 现场标定、审核记录和测试证据：按 `xw5800_panel/FIELD.md`、`xw5800_panel/PROTOCOL.md` 在现场生成/保留；
 - 底部构建的 deb/zip 安装包：仓库不提供，直接运行源码即可。
 
-实机直连还要求 Linux 上有且仅有一个工位 `192.168.25.0/24` 地址（默认允许 `enp131s0` 或 `wlp132s0f0`，网卡名不同用 `XW5800_PANEL_IFACES` 指定），到机器人 `192.168.25.10` 必须是直连路由，不能走网关、SSH 或隧道。工位网线未接或路由不对时，页面会显示“工位无专网直达路径”并保持锁定。
+实机直连还要求 Linux 上有且仅有一个接口配置了 `192.168.25.0/24` 地址，到机器人 `192.168.25.10` 的路由是该接口的直连路由，不能走网关、SSH 或隧道。面板会自动识别当前机器上满足条件的唯一物理网卡，不依赖预设网卡名；如需限制只允许指定网卡，可设置 `XW5800_PANEL_IFACES`（逗号分隔）。网线未接或路由不对时，页面会显示“实机无专网直达路径”并保持锁定。
+
+不同笔记本的网口名、地址和路由可能不同，先在各台笔记本上运行只读采集脚本：
+
+```bash
+cd ToC_Skydive/xw5800_panel
+python3 probe_env.py
+# 或保存 JSON 发给维护者
+python3 probe_env.py --json > env-$(hostname).json
+```
+
+脚本会打印 OS/Python、ROS 2 Jazzy 关键文件、所有网卡及地址、到机器人的路由、面板资产路径和 `station_link()` 校验结果，不会探测机器人或修改网络。
 
 ## 目录
 

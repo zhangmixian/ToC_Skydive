@@ -1,4 +1,4 @@
-"""Validate the local station route. No probe packets, shell commands or network changes."""
+"""Validate the local direct robot route. No probe packets, shell commands or network changes."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import ipaddress
 import json
 import os
+from pathlib import Path
 import subprocess
 import tempfile
 import time
@@ -18,10 +19,22 @@ _IP = "/usr/bin/ip"
 
 
 def allowed_interfaces() -> tuple[str, ...]:
-    """Interfaces allowed to carry the direct workstation route (override for another laptop)."""
+    """Optional extra restriction; by default any single physical NIC with the direct route is accepted."""
     raw = os.environ.get("XW5800_PANEL_IFACES", "")
     names = tuple(item.strip() for item in raw.split(",") if item.strip())
-    return names or (WIFI, CABLE)
+    return names
+
+
+def _physical_interface(dev) -> bool:
+    if not isinstance(dev, str) or not dev or dev == "lo":
+        return False
+    path = Path("/sys/class/net") / dev
+    return path.is_dir() and (path / "device").exists()
+
+
+def _wireless_interface(dev) -> bool:
+    path = Path("/sys/class/net") / dev
+    return path.is_dir() and ((path / "wireless").exists() or (path / "phy80211").exists())
 
 
 def _kernel(*args):
@@ -35,7 +48,7 @@ def _kernel(*args):
     )
     rows = json.loads(result.stdout)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise RuntimeError("无法核对工位直达路由")
+        raise RuntimeError("无法核对实机直达路由")
     return rows
 
 
@@ -44,26 +57,27 @@ def _check():
     # No application socket is opened to the destination.
     routes = _kernel("route", "get", ORIN)
     if len(routes) != 1:
-        raise RuntimeError("工位直达路由不唯一")
+        raise RuntimeError("实机直达路由不唯一")
     route_info = routes[0]
     dev = route_info.get("dev")
     allowed = allowed_interfaces()
     if (
-        dev not in allowed
+        (allowed and dev not in allowed)
+        or not _physical_interface(dev)
         or route_info.get("dst") != ORIN
         or route_info.get("type", "unicast") != "unicast"
         or route_info.get("table", "main") not in ("main", 254)
         or route_info.get("flags")
         or any(k in route_info for k in ("gateway", "via", "nexthops", "encap"))
     ):
-        raise RuntimeError("工位无专网直达路径，拒绝经网关、隧道或未知网卡连接")
+        raise RuntimeError("实机无专网直达路径，拒绝经网关、隧道或非物理网卡连接")
     src = ipaddress.IPv4Address(route_info["prefsrc"])
     if (
         src not in STATION
         or str(src) in (ORIN, "192.168.25.1", "192.168.25.201")
         or src in (STATION.network_address, STATION.broadcast_address)
     ):
-        raise RuntimeError("本机缺少可用的工位直达地址")
+        raise RuntimeError("本机缺少可用的实机直达地址")
     addresses = _kernel("address", "show")
     candidates = [
         (link, address)
@@ -72,7 +86,7 @@ def _check():
         if address.get("family") == "inet" and ipaddress.IPv4Address(address["local"]) in STATION
     ]
     if len(candidates) != 1:
-        raise RuntimeError("工位直达地址缺失或多接口同网段，拒绝自动切换")
+        raise RuntimeError("实机直达地址缺失或多接口同网段，拒绝自动切换")
     link, address = candidates[0]
     if (
         link.get("ifname") != dev
@@ -84,7 +98,7 @@ def _check():
         or address.get("preferred_life_time") == 0
         or any(address.get(k) for k in ("tentative", "dadfailed", "deprecated", "peer"))
     ):
-        raise RuntimeError("工位直达接口、掩码或链路状态不符")
+        raise RuntimeError("实机直达接口、掩码或链路状态不符")
     paths = _kernel("route", "show", "table", "main")
     network = [r for r in paths if r.get("dst") == str(STATION)]
     if (
@@ -96,11 +110,11 @@ def _check():
         or any(k in network[0] for k in ("gateway", "via", "nexthops", "encap"))
         or network[0].get("flags")
     ):
-        raise RuntimeError("工位专网缺少唯一的内核直达路由")
+        raise RuntimeError("实机专网缺少唯一的内核直达路由")
     for entry in paths:
         dst = entry.get("dst")
         if dst and dst != "default" and dst != str(STATION) and ipaddress.IPv4Network(dst).subnet_of(STATION):
-            raise RuntimeError("工位网段有更具体的覆盖路由，无法确认直达")
+            raise RuntimeError("实机网段有更具体的覆盖路由，无法确认直达")
     return dev, str(src)
 
 
@@ -108,7 +122,7 @@ def station_link() -> tuple[str, str]:
     try:
         return _check()
     except (OSError, KeyError, AttributeError, TypeError, ValueError, subprocess.SubprocessError) as error:
-        raise RuntimeError("本机工位直达路由读取失败，无法确认专网") from error
+        raise RuntimeError("本机实机直达路由读取失败，无法确认专网") from error
 
 
 def route() -> str:
@@ -118,8 +132,8 @@ def route() -> str:
 
 def wifi_address() -> str:
     dev, address = station_link()
-    if dev != WIFI:
-        raise RuntimeError("工位直达路径当前为有线，无已核实的 Wi-Fi DDS 专网")
+    if not _wireless_interface(dev):
+        raise RuntimeError("实机直达路径当前为有线，无已核实的 Wi-Fi DDS 专网")
     return address
 
 
@@ -180,7 +194,7 @@ def wifi_readonly(feed_factory, duration: float = 15.0):
     address = wifi_address()
     with dds_profile(address):
         if wifi_address() != address:
-            raise RuntimeError("初始化前工位无线链路变化")
+            raise RuntimeError("初始化前实机无线链路变化")
         feed = feed_factory()
         try:
             feed.start()
@@ -188,7 +202,7 @@ def wifi_readonly(feed_factory, duration: float = 15.0):
             baseline = None
             while time.monotonic() < deadline:
                 if wifi_address() != address:
-                    raise RuntimeError("接收期间工位无线链路变化")
+                    raise RuntimeError("接收期间实机无线链路变化")
                 status = feed.status()
                 if all(status[v]["ready"] for v in ("head", "wrist")):
                     seq = tuple(status[v]["frames"] for v in ("head", "wrist"))
