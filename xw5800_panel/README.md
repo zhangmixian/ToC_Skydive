@@ -21,23 +21,23 @@ chmod +x serve serve-live
 
 ## 2. 运行正式模式
 
-### 2.1 系统要求
+### 2.1 系统要求和已验证环境
 
-- Linux（开发环境为 Ubuntu 24.04，系统 Python 3.12）
+- 已验证环境：Ubuntu 24.04.5 LTS (`noble`) x86_64，Linux `7.0.0-43-generic`，系统 Python `3.12.3`，ROS 2 Jazzy（`rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`、Fast DDS）；已在该环境完成离线测试、模拟页面和实机只读就绪验证。其他发行版、Ubuntu/ROS/Python 版本未验证。
 - `/opt/ros/jazzy`：ROS 2 Jazzy，包含 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs` 和 Fast DDS
 - 实机专网连接：本机必须有且仅有一个物理网卡拥有 `192.168.25.0/24` 地址，到 `192.168.25.10` 为直连路由。面板自动识别满足条件的唯一物理网卡，不依赖固定网卡名；如需限定只允许某张网卡，可设置 `XW5800_PANEL_IFACES`（逗号分隔）。面板拒绝经网关、SSH 转发、隧道或虚拟网卡的连接。
-- 仓库已自带腕距表和 MotionControl 客户端接口；以下运行资产不随仓库提供，必须本机提供并指定路径：
+- 仓库已自带腕距表和 MotionControl 客户端接口；以下路径按本机实际环境指定：
 
 | 环境变量 | 指向 | 说明 |
 |---|---|---|
 | `XW5800_PANEL_WRIST_MAP` | `wrist_distance_map.npz` | 可选覆盖；仓库已带 `vendor/wrist_distance_map.npz` |
 | `XW5800_PANEL_MOTION_WS` | `motion_client/ws/install` | 可选覆盖；仓库已带 `vendor/motion_client/ws/install` |
-| `XW5800_PANEL_RUNTIME` | 含 `av`、`PIL`、`numpy` 的 Python 3.12 依赖目录 | **不会自动下载**；默认找 `vendor/runtime` |
+| `XW5800_PANEL_RUNTIME` | 含 `av`、`PIL`、`numpy` 的 Python 3.12 依赖目录 | 正常实机环境应已有，指定路径即可；默认找 `vendor/runtime` |
 | `XW5800_PANEL_AV` | `.../av/__init__.py` | 可选；当 PyAV 不在 `XW5800_PANEL_RUNTIME` 下时单独指定 |
-| `XW5800_PANEL_TORSO_CLOCK_ROOT` | `openpi-drawer` 发布目录 | 腰膝校时依赖；可通过环境变量指定或放到 `vendor/openpi-drawer/` |
+| `XW5800_PANEL_TORSO_CLOCK_ROOT` | `openpi-drawer` 发布目录 | 默认放宽模式不需要；仅严格正式模式需要，可通过环境变量指定或放到 `vendor/openpi-drawer/` |
 | `XW5800_PANEL_BRIDGE` | `xw5800_bridge` 数学源码目录 | 可选；仓库已带 `vendor/xw5800_bridge`，一般不用设置 |
 
-仓库携带面板源码、页面、离线测试、文档、`vendor/xw5800_bridge/` 只读数学文件、左臂腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口 `vendor/motion_client/ws/install`；这些无需设置环境变量，默认直接使用。PyAV/Pillow/NumPy 运行时、腰膝校时 `openpi-drawer`、现场标定 `station-calibration.json` 和 `evidence/` 验收记录不提交。
+仓库携带面板源码、页面、离线测试、文档、`vendor/xw5800_bridge/` 只读数学文件、左臂腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口 `vendor/motion_client/ws/install`；这些无需设置环境变量，默认直接使用。PyAV/Pillow/NumPy 运行时通常已存在于实机环境；腰膝校时 `openpi-drawer` 只在严格正式模式需要，默认无标定走放宽模式，不需要它。现场标定 `station-calibration.json` 和 `evidence/` 验收记录不提交。
 
 ### 2.2 不同笔记本先采集本机信息
 
@@ -59,12 +59,13 @@ cd xw5800_panel
 
 export XW5800_PANEL_RUNTIME=/path/to/runtime
 export XW5800_PANEL_AV=/path/to/runtime/av/__init__.py
-export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
+# 仅严格正式模式需要；默认放宽模式不设置
+# export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 
 ./serve-live --check
 ```
 
-检查通过会打印“本机静态检查通过…未初始化 ROS。”它只检查依赖文件、数学摘要、网络模块和标定缺项，不连接机器人，也不探测现场。若缺少资产，会明确报缺失路径；面板不会回退到模拟画面。
+检查通过会打印“本机静态检查通过…未初始化 ROS。”它只检查依赖文件、数学摘要、网络模块和标定缺项，不连接机器人，也不探测现场。没有 `station-calibration.json` 时默认按放宽模式运行，不检查腰膝校时依赖；放入完整标定和验收记录后才按严格正式模式检查 `openpi-drawer`。若缺少运行时路径，会明确报缺失路径；面板不会回退到模拟画面。
 
 ### 2.4 正式模式启动与授权
 
@@ -74,7 +75,7 @@ export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 ./serve-live --allow-steps
 ```
 
-如果存在 `station-calibration.json` 及 `evidence/arm` / `evidence/hand` 的签核原件，面板按正式验收记录逐项核对（流程见 [FIELD.md](FIELD.md) 与 [PROTOCOL.md](PROTOCOL.md)）；如果没有任何标定/验收文件，面板会打印警告并以**放宽准入**运行：左臂默认基座轴、手部开闭行程取自 Motion `hand_tune.grip_hand`（通过 Gateway `motion/hand_jog` 执行），跳过现场验收、姿态、碰撞登记和左手时基检查，但保留终端授权、工位网络、Control/Motion 独占、关节限位、FK/IK、腕距和停止保护。
+如果存在 `station-calibration.json` 及 `evidence/arm` / `evidence/hand` 的签核原件，面板按正式验收记录逐项核对（流程见 [FIELD.md](FIELD.md) 与 [PROTOCOL.md](PROTOCOL.md)）；如果没有任何标定/验收文件，面板会打印警告并以**放宽准入**运行：左臂默认基座轴、手部开闭行程取自 Motion `hand_tune.grip_hand`（通过 Gateway `motion/hand_jog` 执行），跳过现场验收、姿态、碰撞登记和左手时基检查，但保留终端授权、专网直连、Control/Motion 独占、关节限位、FK/IK、腕距和停止保护。
 
 浏览器打开 <http://127.0.0.1:8766/>。页面初始只读/锁定，不能直接点网页启用；读取页面会话前 8 位，在本机交互终端输入：
 
@@ -140,6 +141,8 @@ node checks/live_ui_test.mjs --http
 ```
 
 实机相关测试需要按上文导出运行资产环境变量；测试只使用离线替身，不会连接真实机器人或发送 ROS 控制命令。需要额外环境的部分见 [LIVE.md](LIVE.md)。
+
+以上测试和模拟页面测试在 Ubuntu 24.04.5 LTS x86_64、系统 Python 3.12.3、ROS 2 Jazzy 环境通过；实机只读就绪验证也在同一系统上完成。其他系统版本未验证。
 
 ## 5. 常见问题
 

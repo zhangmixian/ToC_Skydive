@@ -2,6 +2,15 @@
 
 本仓库包含 XW5800 左臂与左手 G3 的本机单步控制台，以及给鼠标/截图 AI 使用时的操作说明。
 
+## 已验证环境
+
+- 操作系统：Ubuntu 24.04.5 LTS (`noble`) x86_64，Linux `7.0.0-43-generic`
+- Python：系统 Python `3.12.3`
+- ROS 2：Jazzy（`rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`、Fast DDS）
+- 验证范围：在该环境完成离线测试、模拟页面与浏览器测试，并在 XW5800 实机上完成只读就绪验证
+
+其他 Linux 发行版、Ubuntu 版本、ROS 2 发行版或 Python 版本未经验证。
+
 ## 下载后怎么用
 
 ### 1. 直接运行模拟页面（不需要机器人）
@@ -21,14 +30,15 @@ chmod +x serve serve-live
 
 ### 2. 正式模式（实机）
 
-实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）。仓库已包含左臂腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口安装 `vendor/motion_client/ws/install`，无需额外路径；PyAV/Pillow/NumPy 运行时和腰膝校时目录不随仓库提供，按需用环境变量指定：
+实机运行需要 Ubuntu 24.04 自带的 Python 3.12、ROS 2 Jazzy（带 `rclpy`、`geometry_msgs`、`sensor_msgs`、`foxglove_msgs`）。仓库已包含左臂腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口安装 `vendor/motion_client/ws/install`，无需额外路径。PyAV/Pillow/NumPy 运行时正常实机环境应已有，按实际路径指定即可。默认没有标定/验收资料时走**放宽正式模式**，不需要腰膝校时 `openpi-drawer`；只有以后启用严格正式模式（放入 `station-calibration.json` 和验收记录）时才需要指定它：
 
 ```bash
 cd ToC_Skydive/xw5800_panel
 
 export XW5800_PANEL_RUNTIME=/path/to/runtime          # PyAV / Pillow / NumPy
 export XW5800_PANEL_AV=/path/to/runtime/av/__init__.py
-export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
+# 仅严格正式模式需要；默认放宽模式不用设置
+# export XW5800_PANEL_TORSO_CLOCK_ROOT=/path/to/openpi-drawer-release
 
 ./serve-live --check
 ```
@@ -47,12 +57,12 @@ ssh -N -L 8766:127.0.0.1:8766 用户名@Linux主机地址
 
 然后在 Mac 浏览器打开 <http://127.0.0.1:8766/>，并保持浏览器窗口在前台。页面失焦、切换到其他标签页或关闭都会自动停用本页控制。
 
-### 3. 缺失资产和网络要求
+### 3. 运行依赖和网络要求
 
 仓库携带源码、页面、测试、文档、`vendor/xw5800_bridge/` 只读数学定义、`vendor/wrist_distance_map.npz` 腕距表和 `vendor/motion_client/ws/install` 客户端接口（后两者自动使用，也可用 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS` 覆盖）。不包含：
 
-- PyAV / Pillow / NumPy 运行时：用 `XW5800_PANEL_RUNTIME` / `XW5800_PANEL_AV` 指定；
-- 腰膝校时用的 `openpi-drawer` 发布目录：通过 `XW5800_PANEL_TORSO_CLOCK_ROOT` 指定，或放到面板目录 `vendor/openpi-drawer/`；
+- PyAV / Pillow / NumPy 运行时：正常实机环境应已有，用 `XW5800_PANEL_RUNTIME` / `XW5800_PANEL_AV` 指定路径即可；
+- 腰膝校时用的 `openpi-drawer` 发布目录：默认放宽模式不需要；仅严格正式模式（存在 `station-calibration.json` 和验收记录）需要，通过 `XW5800_PANEL_TORSO_CLOCK_ROOT` 指定，或放到面板目录 `vendor/openpi-drawer/`；
 - 现场标定、审核记录和测试证据：按 `xw5800_panel/FIELD.md`、`xw5800_panel/PROTOCOL.md` 在现场生成/保留；
 - 底部构建的 deb/zip 安装包：仓库不提供，直接运行源码即可。
 

@@ -202,7 +202,13 @@ def print_text(info: dict) -> None:
         print(f"  FAIL: {info['station_link_error']}")
     print("\n[Assets]")
     for name, state in info["assets"].items():
-        print(f"  {name}: {'OK' if state['exists'] else 'MISSING'} ({state['source']}) {state['path']}")
+        if name == "torso_clock" and not state["exists"]:
+            print(
+                f"  {name}: OPTIONAL/MISSING ({state['source']}) {state['path']}"
+                "（默认放宽模式不需要；仅严格正式模式需要）"
+            )
+        else:
+            print(f"  {name}: {'OK' if state['exists'] else 'MISSING'} ({state['source']}) {state['path']}")
         if "markers" in state:
             missing = [key for key, ok in state["markers"].items() if not ok]
             if missing:

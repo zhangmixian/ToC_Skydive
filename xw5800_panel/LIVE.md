@@ -28,7 +28,9 @@
 
 `live_transport.py` 自动探测本机满足条件的唯一物理网卡：该接口有且仅有一个有效的 `192.168.25.0/24` 地址，到 `192.168.25.10` 的路由直达该接口，网卡支持组播。它不依赖固定网卡名；可用 `XW5800_PANEL_IFACES` 显式限定接口名。Fast DDS 只绑定核验过的 IPv4 地址。SSH 可在另有管理链路时管理笔记本，普通 TCP 端口转发无法提供 UDPv4 发现和数据通道。网关、隧道、虚拟网卡、多接口同网段均会被面板拒绝。
 
-仓库携带面板源码、`vendor/xw5800_bridge/` 只读数学文件、腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口 `vendor/motion_client/ws/install`（默认自动使用，可用 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS` 覆盖）；实机运行还需要本机提供 PyAV/Pillow/NumPy 和 ROS 2 Jazzy，分别用 `XW5800_PANEL_RUNTIME`、`XW5800_PANEL_AV` 指定；不同笔记本可先运行 `probe_env.py` 采集本机网卡/路由/资产信息，需要限定接口时用 `XW5800_PANEL_IFACES=网卡名`。
+仓库携带面板源码、`vendor/xw5800_bridge/` 只读数学文件、腕距表 `vendor/wrist_distance_map.npz` 和 MotionControl 客户端接口 `vendor/motion_client/ws/install`（默认自动使用，可用 `XW5800_PANEL_WRIST_MAP`、`XW5800_PANEL_MOTION_WS` 覆盖）；实机运行还需要本机已有 PyAV/Pillow/NumPy 运行时和 ROS 2 Jazzy，分别用 `XW5800_PANEL_RUNTIME`、`XW5800_PANEL_AV` 指定路径即可。默认无标定/验收记录时使用放宽模式，不需要腰膝校时 `openpi-drawer`；仅严格正式模式才需要 `XW5800_PANEL_TORSO_CLOCK_ROOT`。不同笔记本可先运行 `probe_env.py` 采集本机网卡/路由/资产信息，需要限定接口时用 `XW5800_PANEL_IFACES=网卡名`。
+
+已验证环境：Ubuntu 24.04.5 LTS (`noble`) x86_64、Linux `7.0.0-43-generic`、系统 Python `3.12.3`、ROS 2 Jazzy/Fast DDS；其他系统版本未验证。
 
 Fast DDS 读取 XML 前会核对真实文件路径。面板在 `/dev/shm` 创建权限为 0600 的临时 XML，关闭相机和反馈后清理。如有 `XMLPARSER Error`，请停止面板，检查专网配置是否加载。网页能打开或显示“初始锁定”均不能证明网卡隔离生效。
 
