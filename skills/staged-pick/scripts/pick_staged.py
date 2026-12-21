@@ -314,8 +314,10 @@ class PanelHTTPDriver(Driver):
         self.orientation_tolerance = np.deg2rad(orientation_tolerance_deg)
         self.max_steps = max_steps
         self.grip_min_change = grip_min_change
-        self.session: str | None = None
-        self.cookie: str | None = None
+        borrowed_session = os.environ.get("XW5800_PANEL_SESSION", "").strip()
+        self.borrowed = bool(borrowed_session)
+        self.session: str | None = borrowed_session or None
+        self.cookie: str | None = os.environ.get("XW5800_PANEL_COOKIE", "").strip() or None
         self._io_lock = threading.Lock()
         self._last_error: str | None = None
 
@@ -473,6 +475,10 @@ class PanelHTTPDriver(Driver):
             raise StagedError(code, f"手部 {mode} 行程不足：{moved:.4f} rad")
 
     def _release(self) -> None:
+        if self.borrowed:
+            # Web staged mode borrows the live page's session; the page keeps
+            # ownership and camera view across stages. Never disable it here.
+            return
         session = self.session
         if not session:
             return
