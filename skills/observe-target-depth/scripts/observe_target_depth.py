@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Read-only head stereo depth observation skill for XW5800.
 
-Consumes the head stereo outputs published by tinyarm2:
+Consumes the head stereo depth published by tinyarm2:
   /inference/stereo/depth  (16UC1 millimetres, left head optical frame)
-  /inference/stereo/points (organized XYZRGB in base_link)
+
+The depth image is unprojected to base_link with the head-camera intrinsics and
+extrinsics recovered from an earlier aligned depth/cloud capture on this robot;
+it does not require /inference/stereo/points.
 
 It never creates a publisher, service client, or action client, so it cannot
 command the arm, hands, waist, or knees.
@@ -71,16 +74,38 @@ from rclpy.context import Context  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
-from sensor_msgs.msg import Image, PointCloud2  # noqa: E402
+from sensor_msgs.msg import Image  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
 from live_transport import dds_profile, route  # noqa: E402
 
-POINTS_TOPIC = "/inference/stereo/points"
 DEPTH_TOPIC = "/inference/stereo/depth"
 WORKFLOW_STATE_TOPIC = "/workflow/state_text"
 SKILL_NAME = "observe-target-depth"
 VERSION = 1
+DEPTH_WIDTH, DEPTH_HEIGHT = 1280, 1024
+# Recovered from the saved aligned depth + base_link cloud capture (head_depth_sample /
+# head_points_sample, same robot/session); validated against live depth whose dominant
+# work-table plane falls at z ~= 0.717 m, matching the earlier 0.712 m depth reading.
+HEAD_K = np.array(
+    [
+        [537.0237215215417, 0.0, 639.999983607155],
+        [0.0, 537.0237411424432, 512.0000124838579],
+        [0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
+HEAD_BASE_FROM_CAMERA_R = np.array(
+    [
+        [-0.016115378237495356, -0.5336681839396409, 0.8455403976362265],
+        [-0.9998239024750137, 0.000468543687069653, -0.018760184072864658],
+        [0.009615540749064427, -0.8456938275270661, -0.5335817570520229],
+    ],
+    dtype=np.float64,
+)
+HEAD_BASE_FROM_CAMERA_T = np.array(
+    [0.08728405966119812, 0.06718939373007375, 1.1777795589740503], dtype=np.float64
+)
 
 
 class SkillError(Exception):
@@ -98,31 +123,9 @@ class Pair:
     stamp_ns: int
     received_s: float
     depth: Image
-    points: PointCloud2
 
 
-def _parse_cloud(message: PointCloud2) -> np.ndarray:
-    """Validate the tinyarm2 organized XYZRGB cloud and return (H, W, 3) floats."""
-    expected = {"x": 0, "y": 4, "z": 8, "rgb": 12}
-    fields = {field.name: (field.offset, field.datatype, field.count) for field in message.fields}
-    if (
-        message.header.frame_id != "base_link"
-        or message.is_bigendian
-        or message.point_step != 16
-        or message.row_step != message.width * 16
-        or len(message.data) != message.row_step * message.height
-        or set(fields) != set(expected)
-        or any(fields[name] != (offset, 7, 1) for name, offset in expected.items())
-    ):
-        raise SkillError("points_format_invalid", "头部点云格式不符合 tinyarm2 XYZRGB base_link 约定")
-    raw = np.frombuffer(message.data, dtype="<f4").reshape(message.height, message.width, 4)
-    xyz = raw[..., :3].astype(np.float64, copy=True)
-    finite = np.isfinite(xyz).all(axis=2)
-    xyz[~finite] = np.nan
-    return xyz
-
-
-def _parse_depth(message: Image, points: PointCloud2) -> np.ndarray:
+def _parse_depth(message: Image) -> np.ndarray:
     """Validate the 16UC1 depth image and return metres with NaN for invalid pixels."""
     if (
         message.header.frame_id != "camera/head/left/optical_frame"
@@ -130,13 +133,28 @@ def _parse_depth(message: Image, points: PointCloud2) -> np.ndarray:
         or message.is_bigendian
         or message.step != message.width * 2
         or len(message.data) != message.width * message.height * 2
-        or (message.height, message.width) != (points.height, points.width)
+        or (message.height, message.width) != (DEPTH_HEIGHT, DEPTH_WIDTH)
     ):
         raise SkillError("depth_format_invalid", "头部深度图格式不符合 16UC1/1280x1024 约定")
     mm = np.frombuffer(message.data, dtype="<u2").reshape(message.height, message.width).astype(np.float64)
     depth_m = mm * 0.001
     depth_m[mm <= 0] = np.nan
     return depth_m
+
+
+def _reconstruct_points(depth_m: np.ndarray) -> np.ndarray:
+    """Unproject a rectified depth image to base_link using the recovered head calibration."""
+    height, width = depth_m.shape
+    if (width, height) != (DEPTH_WIDTH, DEPTH_HEIGHT):
+        raise SkillError("depth_format_invalid", "头部深度图尺寸不符合 1280x1024 约定")
+    yy, xx = np.mgrid[0:height, 0:width]
+    z = depth_m
+    x_cam = (xx - HEAD_K[0, 2]) * z / HEAD_K[0, 0]
+    y_cam = (yy - HEAD_K[1, 2]) * z / HEAD_K[1, 1]
+    camera = np.stack((x_cam, y_cam, z), axis=-1)
+    xyz = camera @ HEAD_BASE_FROM_CAMERA_R.T + HEAD_BASE_FROM_CAMERA_T
+    xyz[~np.isfinite(depth_m)] = np.nan
+    return xyz
 
 
 def _valid_mask(xyz: np.ndarray, depth_m: np.ndarray | None = None) -> np.ndarray:
@@ -405,7 +423,27 @@ def _self_test() -> int:
         raise AssertionError("empty ROI did not fail")
     candidates = _auto_candidates(xyz, depth, table)
     assert candidates and candidates[0]["position_m"][2] > 0.74, candidates
-    print("PASS synthetic ROI/table/auto/fail-closed checks")
+    # Depth-only unprojection round trip with the recovered calibration.
+    h2, w2 = DEPTH_HEIGHT // 32, DEPTH_WIDTH // 32
+    yy, xx = np.mgrid[0:h2, 0:w2]
+    u = xx * 32.0 + 16.0
+    v = yy * 32.0 + 16.0
+    z_sample = np.full((h2, w2), 0.8, dtype=np.float64)
+    cam = np.stack(
+        (
+            (u - HEAD_K[0, 2]) * z_sample / HEAD_K[0, 0],
+            (v - HEAD_K[1, 2]) * z_sample / HEAD_K[1, 1],
+            z_sample,
+        ),
+        axis=-1,
+    )
+    expected = cam @ HEAD_BASE_FROM_CAMERA_R.T + HEAD_BASE_FROM_CAMERA_T
+    # Build a full-size sparse depth image to exercise the exact production projection.
+    full_depth = np.full((DEPTH_HEIGHT, DEPTH_WIDTH), np.nan, dtype=np.float64)
+    full_depth[yy * 32 + 16, xx * 32 + 16] = 0.8
+    reconstructed = _reconstruct_points(full_depth)[yy * 32 + 16, xx * 32 + 16]
+    assert np.allclose(reconstructed, expected, atol=1e-9)
+    print("PASS synthetic ROI/table/auto/fail-closed and depth-only calibration checks")
     return 0
 
 
@@ -413,13 +451,11 @@ def _capture(
     *,
     frames: int,
     timeout: float,
-    points_topic: str,
     depth_topic: str,
     require_idle: bool,
     gateway: str,
 ) -> tuple[list[Pair], dict]:
     depth_by_stamp: dict[int, tuple[float, Image]] = {}
-    points_by_stamp: dict[int, tuple[float, PointCloud2]] = {}
     pairs: list[Pair] = []
     state: dict[str, str | None] = {"workflow": None}
     with dds_profile(route()):
@@ -432,31 +468,19 @@ def _capture(
         def on_depth(message: Image) -> None:
             stamp = message.header.stamp.sec * 1_000_000_000 + message.header.stamp.nanosec
             depth_by_stamp[stamp] = (time.monotonic(), message)
-            maybe_pair(stamp)
-
-        def on_points(message: PointCloud2) -> None:
-            stamp = message.header.stamp.sec * 1_000_000_000 + message.header.stamp.nanosec
-            points_by_stamp[stamp] = (time.monotonic(), message)
-            maybe_pair(stamp)
-            for mapping in (depth_by_stamp, points_by_stamp):
-                if len(mapping) > 16:
-                    for old in sorted(mapping)[:-8]:
-                        mapping.pop(old, None)
-
-        def maybe_pair(stamp: int) -> None:
-            if stamp in depth_by_stamp and stamp in points_by_stamp and (not pairs or stamp > pairs[-1].stamp_ns):
-                received, points_msg = points_by_stamp[stamp]
-                _, depth_msg = depth_by_stamp[stamp]
-                pairs.append(Pair(stamp, received, depth_msg, points_msg))
+            if not pairs or stamp > pairs[-1].stamp_ns:
+                pairs.append(Pair(stamp, time.monotonic(), message))
                 pairs.sort(key=lambda p: p.stamp_ns)
                 if len(pairs) > frames:
                     del pairs[:-frames]
+            if len(depth_by_stamp) > 16:
+                for old in sorted(depth_by_stamp)[:-8]:
+                    depth_by_stamp.pop(old, None)
 
         def on_state(message: String) -> None:
             state["workflow"] = message.data
 
         node.create_subscription(Image, depth_topic, on_depth, best)
-        node.create_subscription(PointCloud2, points_topic, on_points, best)
         node.create_subscription(String, WORKFLOW_STATE_TOPIC, on_state, latched)
         executor = SingleThreadedExecutor(context=context)
         executor.add_node(node)
@@ -473,10 +497,9 @@ def _capture(
             if len(pairs) < frames:
                 raise SkillError(
                     "depth_unavailable",
-                    f"在 {timeout:.1f} 秒内没有收到 {frames} 对齐的头部双目深度/点云帧",
-                    got_pairs=len(pairs),
+                    f"在 {timeout:.1f} 秒内没有收到 {frames} 帧头部深度图",
+                    got_frames=len(pairs),
                     depth_topic=depth_topic,
-                    points_topic=points_topic,
                 )
             selected = list(pairs[-frames:])
             now = time.monotonic()
@@ -500,7 +523,6 @@ def _observer(args: argparse.Namespace) -> dict:
     pairs, meta = _capture(
         frames=args.frames,
         timeout=args.timeout,
-        points_topic=args.points_topic,
         depth_topic=args.depth_topic,
         require_idle=not args.skip_idle_check,
         gateway=gateway,
@@ -508,9 +530,12 @@ def _observer(args: argparse.Namespace) -> dict:
     estimates: list[dict] = []
     capture_meta: dict | None = None
     table: dict | None = None
+    last_xyz: np.ndarray | None = None
+    last_depth: np.ndarray | None = None
     for pair in pairs:
-        xyz = _parse_cloud(pair.points)
-        depth_m = _parse_depth(pair.depth, pair.points)
+        depth_m = _parse_depth(pair.depth)
+        xyz = _reconstruct_points(depth_m)
+        last_xyz, last_depth = xyz, depth_m
         valid = _valid_mask(xyz, depth_m)
         if not valid.any():
             raise SkillError("depth_unavailable", "头部深度帧没有有效像素")
@@ -565,9 +590,9 @@ def _observer(args: argparse.Namespace) -> dict:
             estimates.append(estimate)
         capture_meta = {
             "stamp_ns": pair.stamp_ns,
-            "width": pair.points.width,
-            "height": pair.points.height,
-            "points_frame": pair.points.header.frame_id,
+            "width": pair.depth.width,
+            "height": pair.depth.height,
+            "points_frame": "base_link (reconstructed from depth)",
             "depth_frame": pair.depth.header.frame_id,
             "depth_encoding": pair.depth.encoding,
             "valid_ratio": round(float(valid.mean()), 5),
@@ -605,14 +630,17 @@ def _observer(args: argparse.Namespace) -> dict:
         "version": VERSION,
         "read_only": True,
         "source": {
-            "points_topic": args.points_topic,
             "depth_topic": args.depth_topic,
-            "algorithm": "tinyarm2 head stereo depth (TensorRTStereo / LiteAnyStereo + SceneDepth/StereoCloud)",
-            "tinyarm2_files": [
-                "src/tinyarm2/src/inference/depth/stereo_engine.py",
-                "src/tinyarm2/src/inference/depth/scene.py",
-                "src/tinyarm2/src/ros2/msg/stereo_message.py",
-            ],
+            "algorithm": "tinyarm2 head stereo depth image + calibrated depth-only unprojection to base_link",
+            "points_topic": None,
+            "calibration": {
+                "source": "recovered from saved aligned depth/base_link cloud sample",
+                "width": DEPTH_WIDTH,
+                "height": DEPTH_HEIGHT,
+                "K": HEAD_K.tolist(),
+                "base_from_camera_R": HEAD_BASE_FROM_CAMERA_R.tolist(),
+                "base_from_camera_t_m": HEAD_BASE_FROM_CAMERA_T.tolist(),
+            },
         },
         "capture": {**capture_meta, "frames_checked": len(estimates), "temporal_shift_m": round(temporal_shift, 5)},
         "robot_state": {**meta, "gateway_owner_checked": not args.skip_idle_check},
@@ -630,9 +658,7 @@ def _observer(args: argparse.Namespace) -> dict:
                 **c,
                 "confidence_note": "geometric heuristic; confirm target visually before motion",
             }
-            for c in _auto_candidates(
-                _parse_cloud(pairs[-1].points), _parse_depth(pairs[-1].depth, pairs[-1].points), table
-            )
+            for c in _auto_candidates(last_xyz, last_depth, table)
         ]
     return result
 
@@ -645,13 +671,13 @@ def main() -> int:
     parser.add_argument("--roi", type=int, nargs=4, metavar=("X0", "Y0", "X1", "Y1"), help="inclusive pixel ROI")
     parser.add_argument("--auto", action="store_true", help="enumerate table-above object clusters (verify visually)")
     parser.add_argument("--candidate-index", type=int, default=0, help="candidate index for --auto")
-    parser.add_argument("--frames", type=int, default=2, help="number of matching depth/points frames to check")
+    parser.add_argument("--frames", type=int, default=2, help="number of depth frames to check")
     parser.add_argument("--timeout", type=float, default=8.0, help="DDS capture timeout seconds")
     parser.add_argument("--min-points", type=int, default=20)
     parser.add_argument("--max-spread-m", type=float, default=0.04)
     parser.add_argument("--max-shift-m", type=float, default=0.02)
     parser.add_argument("--min-confidence", type=float, default=0.55)
-    parser.add_argument("--points-topic", default=POINTS_TOPIC)
+    parser.add_argument("--points-topic", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--depth-topic", default=DEPTH_TOPIC)
     parser.add_argument("--skip-idle-check", action="store_true", help="do not require workflow idle / Control owner none")
     parser.add_argument("--self-test", action="store_true", help="run offline geometry checks without ROS")
