@@ -21,6 +21,7 @@ import argparse
 from dataclasses import dataclass
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -113,6 +114,75 @@ def _pose_from_q(q: np.ndarray) -> list[float]:
     transform = jb.fk(q)
     quat = pm.R_to_quat(transform[:3, :3])
     return [float(v) for v in transform[:3, 3]] + [float(v) for v in quat]
+
+
+def _rot_x(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+def _rot_y(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def _rot_z(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _rpy(roll, pitch, yaw):
+    return _rot_z(yaw) @ _rot_y(pitch) @ _rot_x(roll)
+
+
+def _base_from_left_base(torso: tuple[float, float] | None) -> tuple[np.ndarray, np.ndarray]:
+    leg, waist = (float(torso[0]), float(torso[1])) if torso is not None else (0.0, 0.0)
+    # xw5800_g3.urdf torso chain base_link -> leg -> waist -> body -> left arm mount,
+    # then left.urdf base_link (joint1 sits +0.06 m along the arm-base Z axis).
+    r = _rpy(-1.5708, -1.570826803, 0.0) @ _rot_z(leg)
+    pos = np.array([0.0, 0.0, 0.503], dtype=float) + r @ np.array([0.33919, 0.0, 0.0])
+    r = r @ _rpy(3.1416, 0.0, 4.712426803) @ _rot_z(waist)
+    pos = pos + r @ np.array([0.0, -0.4082, 0.0])
+    r = r @ _rpy(-1.5708, 0.0, 3.1416)
+    pos = pos + r @ np.array([0.0, 0.224, 0.0])
+    r = r @ _rpy(-1.5708, 1.5708, 0.0)
+    pos = pos + r @ np.array([0.0, 0.0, -0.06])
+    return r, pos
+
+
+def _pose_arm_to_base(pose: list[float], torso: tuple[float, float] | None) -> list[float]:
+    r, pos = _base_from_left_base(torso)
+    position = r @ np.asarray(pose[:3], dtype=float) + pos
+    q = np.asarray(pose[3:], dtype=float)
+    x, y, z, w = q / np.linalg.norm(q)
+    qb = _matrix_to_quat(r)
+    return [float(v) for v in position] + [float(v) for v in _quat_mul(qb, (x, y, z, w))]
+
+
+def _matrix_to_quat(r: np.ndarray) -> tuple[float, float, float, float]:
+    tr = float(r[0, 0] + r[1, 1] + r[2, 2])
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        return ((r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s, 0.25 * s)
+    if r[0, 0] > r[1, 1] and r[0, 0] > r[2, 2]:
+        s = math.sqrt(1.0 + r[0, 0] - r[1, 1] - r[2, 2]) * 2.0
+        return (0.25 * s, (r[0, 1] + r[1, 0]) / s, (r[0, 2] + r[2, 0]) / s, (r[2, 1] - r[1, 2]) / s)
+    if r[1, 1] > r[2, 2]:
+        s = math.sqrt(1.0 + r[1, 1] - r[0, 0] - r[2, 2]) * 2.0
+        return ((r[0, 1] + r[1, 0]) / s, 0.25 * s, (r[1, 2] + r[2, 1]) / s, (r[0, 2] - r[2, 0]) / s)
+    s = math.sqrt(1.0 + r[2, 2] - r[0, 0] - r[1, 1]) * 2.0
+    return ((r[0, 2] + r[2, 0]) / s, (r[1, 2] + r[2, 1]) / s, 0.25 * s, (r[1, 0] - r[0, 1]) / s)
+
+
+def _quat_mul(a, b) -> tuple[float, float, float, float]:
+    x1, y1, z1, w1 = a
+    x2, y2, z2, w2 = b
+    return (
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+    )
 
 
 def _quat_angle_rad(a: np.ndarray, b: np.ndarray) -> float:
@@ -245,6 +315,7 @@ class DryRunDriver(Driver):
             "q": self.q.copy(),
             "hand_rad": self.hand.copy(),
             "pose": _pose_from_q(self.q),
+            "torso": (0.0, 0.0),
             "available": [axis + sign for axis in ("x", "y", "z", "grip") for sign in "+-"],
             "ready": True,
             "enabled": True,
@@ -381,10 +452,18 @@ class PanelHTTPDriver(Driver):
         ):
             raise StagedError("panel_feedback_missing", "面板缺少有效左手反馈")
         q = np.asarray(joints, dtype=float)
+        torso_state = state.get("torso")
+        if (
+            not isinstance(torso_state, list) or len(torso_state) != 2
+            or not all(type(v) in (int, float) and np.isfinite(v) for v in torso_state)
+        ):
+            raise StagedError("panel_feedback_missing", "面板缺少有效腰膝反馈")
+        torso = (math.radians(float(torso_state[1])), math.radians(float(torso_state[0])))
         return {
             "q": q,
             "hand_rad": np.asarray(hand, dtype=float),
             "pose": _pose_from_q(q),
+            "torso": torso,
             "available": list(state.get("available") or []),
             "ready": True,
             "enabled": True,
@@ -432,18 +511,20 @@ class PanelHTTPDriver(Driver):
             state = self.snapshot()
             pose = np.asarray(state["pose"], dtype=float)
             error = target[:3] - pose[:3]
+            r_base_left, _ = _base_from_left_base(state.get("torso"))
+            error_base = r_base_left @ error
             orientation_error = _quat_angle_rad(target[3:], pose[3:])
             if orientation_error > self.orientation_tolerance:
                 raise StagedError(
                     "orientation_not_kept",
                     f"{label} 期间姿态偏移 {np.rad2deg(orientation_error):.2f}°，停止阶段",
                 )
-            if float(np.max(np.abs(error))) <= self.position_tolerance:
+            if float(np.max(np.abs(error_base))) <= self.position_tolerance:
                 return state
-            axis_index = int(np.argmax(np.abs(error)))
+            axis_index = int(np.argmax(np.abs(error_base)))
             axis = ("x", "y", "z")[axis_index]
-            sign = "+" if error[axis_index] > 0 else "-"
-            step = "normal" if abs(float(error[axis_index])) > 0.012 else "fine"
+            sign = "+" if error_base[axis_index] > 0 else "-"
+            step = "normal" if abs(float(error_base[axis_index])) > 0.012 else "fine"
             self._command(axis + sign, step)
         raise StagedError("servo_timeout", f"{label} 在 {self.max_steps} 个单步内未到达目标位置")
 
@@ -529,7 +610,7 @@ class PanelHTTPDriver(Driver):
 
 
 def _dry_observation(driver: DryRunDriver) -> dict:
-    pose = _pose_from_q(driver.q)
+    pose = _pose_arm_to_base(_pose_from_q(driver.q), (0.0, 0.0))
     return {
         "ok": True,
         "skill": "observe-target-depth",
@@ -611,12 +692,22 @@ def _build_plan(observation: dict, snapshot: dict, args: argparse.Namespace) -> 
         raise StagedError("invalid_arguments", "--retreat-height 需在 0.02–0.2 m")
     orientation = list(map(float, snapshot["pose"][3:]))
     orientation = [v / float(np.linalg.norm(orientation)) for v in orientation]
+    T = _base_from_left_base(snapshot.get("torso"))
+    R, offset = T
+    Rinv = R.T
+    def arm_xyz(x: float, y: float, z: float) -> list[float]:
+        return list(Rinv @ (np.array([x, y, z], dtype=float) - offset))
+    pos_hover = arm_xyz(x, y, float(top_z) + args.hover_height)
+    pos_grasp = arm_xyz(x, y, float(top_z) + args.grasp_z_offset)
+    pos_raise = arm_xyz(x, y, float(top_z) + args.lift_height)
+    pos_place = arm_xyz(place_x, place_y, float(top_z) + args.place_clearance)
+    pos_retreat = arm_xyz(place_x, place_y, float(top_z) + args.place_clearance + args.retreat_height)
     poses = {
-        "HOVER": [x, y, float(top_z) + args.hover_height, *orientation],
-        "GRASP": [x, y, float(top_z) + args.grasp_z_offset, *orientation],
-        "RAISE": [x, y, float(top_z) + args.lift_height, *orientation],
-        "PLACE": [place_x, place_y, float(top_z) + args.place_clearance, *orientation],
-        "RETREAT": [place_x, place_y, float(top_z) + args.place_clearance + args.retreat_height, *orientation],
+        "HOVER": [*pos_hover, *orientation],
+        "GRASP": [*pos_grasp, *orientation],
+        "RAISE": [*pos_raise, *orientation],
+        "PLACE": [*pos_place, *orientation],
+        "RETREAT": [*pos_retreat, *orientation],
     }
     seed = np.asarray(snapshot["q"], dtype=float)
     expected_q: dict[str, list[float]] = {}
