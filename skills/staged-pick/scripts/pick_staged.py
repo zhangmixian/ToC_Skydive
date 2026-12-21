@@ -214,21 +214,50 @@ def _validate_q(q: np.ndarray, wrist: safety.WristMap) -> None:
         raise StagedError("wrist_collision", "IK 目标腕部 link5/link7 间距不足")
 
 
-def _ik(pose: list[float], seed: np.ndarray, wrist: safety.WristMap) -> np.ndarray:
+def _ik_candidates(pose: list[float], seed: np.ndarray, wrist: safety.WristMap) -> list[np.ndarray]:
     lower, upper = _limits()
     target = np.asarray(pose, dtype=float)
     if target.shape != (7,) or not np.isfinite(target).all():
         raise StagedError("pose_invalid", "目标位姿无效")
     target[3:] /= np.linalg.norm(target[3:])
-    goal, ep, er = jb.ik(target, np.asarray(seed, dtype=float), lower, upper)
-    if ep > 0.0005 or er > 0.003:
+    seed = np.asarray(seed, dtype=float)
+    # IK is local: near joint limits the current-pose seed can settle on a
+    # clamped branch even when another branch reaches the same pose. Try a
+    # fixed grid of deterministic seeds, keep only strict-residual solutions,
+    # and order them by joint travel from the current pose.
+    rng = np.random.default_rng(0)
+    seeds = [seed, (lower + upper) / 2.0]
+    for _ in range(64):
+        seeds.append(rng.uniform(lower + 0.02, upper - 0.02))
+    candidates: list[tuple[float, np.ndarray]] = []
+    best = None
+    for candidate_seed in seeds:
+        try:
+            goal, ep, er = jb.ik(target, candidate_seed, lower, upper)
+        except Exception:
+            continue
+        if best is None or (ep, er) < (best[0], best[1]):
+            best = (ep, er)
+        if ep > 0.0005 or er > 0.003:
+            continue
+        try:
+            _validate_q(goal, wrist)
+        except StagedError:
+            continue
+        candidates.append((float(np.max(np.abs(goal - seed))), np.asarray(goal, dtype=float)))
+    if not candidates:
+        ep, er = best if best is not None else (float("inf"), float("inf"))
         raise StagedError(
             "ik_unreachable",
-            f"目标位姿 IK 残差超限：位置 {ep:.4f} m，姿态 {er:.4f} rad",
+            f"目标位姿 IK 残差超限：位置 {ep:.4f} m，姿态 {er:.4f} rad（已尝试多组初值）",
             pose=[round(float(v), 5) for v in target],
         )
-    _validate_q(goal, wrist)
-    return goal
+    candidates.sort(key=lambda item: item[0])
+    return [goal for _, goal in candidates[:32]]
+
+
+def _ik(pose: list[float], seed: np.ndarray, wrist: safety.WristMap) -> np.ndarray:
+    return _ik_candidates(pose, seed, wrist)[0]
 
 
 def _check_path(start_q: np.ndarray, end_q: np.ndarray, wrist: safety.WristMap, *, stage: str) -> None:
@@ -714,8 +743,19 @@ def _build_plan(observation: dict, snapshot: dict, args: argparse.Namespace) -> 
     targets: dict[str, dict] = {}
     current = seed
     for stage in ("HOVER", "GRASP", "RAISE", "PLACE", "RETREAT"):
-        goal = _ik(poses[stage], current, wrist)
-        _check_path(current, goal, wrist, stage=stage)
+        selected = None
+        path_error = None
+        for goal in _ik_candidates(poses[stage], current, wrist):
+            try:
+                _check_path(current, goal, wrist, stage=stage)
+            except StagedError as exc:
+                path_error = exc
+                continue
+            selected = goal
+            break
+        if selected is None:
+            raise path_error or StagedError("ik_unreachable", f"{stage} 没有通过路径检查的 IK 解")
+        goal = selected
         expected_q[stage] = [round(float(v), 6) for v in goal]
         targets[stage] = {
             "pose": [round(float(v), 6) for v in poses[stage]],
