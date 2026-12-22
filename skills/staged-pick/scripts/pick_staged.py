@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """RUA-style staged pick skill for the real XW5800 left arm + G3 hand.
 
-Stages: OBSERVE -> PLAN -> HOVER -> GRASP -> RAISE -> PLACE.
+Stages: HOVER -> GRASP -> RAISE -> PLACE. Depth observation and IK planning
+are internal preparation run automatically with the first HOVER.
 Each invocation handles at most one stage (unless the explicit ``auto`` command
 is used and coaching does not forbid it). Every stage is persisted in a state
 file, must follow the exact stage order, and fails closed.
@@ -74,9 +75,9 @@ import pose_math as pm  # noqa: E402
 import safety  # noqa: E402
 
 SKILL_NAME = "staged-pick"
-VERSION = 1
-STAGES = ("OBSERVE", "PLAN", "HOVER", "GRASP", "RAISE", "PLACE")
-PICK_STEPS = ("HOVER", "GRASP", "RAISE", "PLACE")
+VERSION = 2
+STAGES = ("HOVER", "GRASP", "RAISE", "PLACE")
+PICK_STEPS = STAGES
 STAGE_COMMANDS = {stage.lower(): stage for stage in STAGES}
 WRIST_MARGIN_M = 0.0003
 MAX_JOINT_CHANGE_RAD = 0.5
@@ -272,6 +273,46 @@ def _ik_candidates(pose: list[float], seed: np.ndarray, wrist: safety.WristMap) 
 
 def _ik(pose: list[float], seed: np.ndarray, wrist: safety.WristMap) -> np.ndarray:
     return _ik_candidates(pose, seed, wrist)[0]
+
+
+def _solve_stage(pose: list[float], seed: np.ndarray, wrist: safety.WristMap, *, stage: str) -> np.ndarray:
+    """Find a stage IK solution, trying the current seed before the fixed multi-start grid."""
+    lower, upper = _limits()
+    target = np.asarray(pose, dtype=float)
+    if target.shape != (7,) or not np.isfinite(target).all():
+        raise StagedError("pose_invalid", "目标位姿无效")
+    target[3:] /= np.linalg.norm(target[3:])
+    seed = np.asarray(seed, dtype=float)
+    rng = np.random.default_rng(0)
+    seeds = [seed, (lower + upper) / 2.0]
+    for _ in range(64):
+        seeds.append(rng.uniform(lower + 0.02, upper - 0.02))
+    best = None
+    path_error = None
+    for candidate_seed in seeds:
+        try:
+            goal, ep, er = jb.ik(target, candidate_seed, lower, upper)
+        except Exception:
+            continue
+        if best is None or (ep, er) < best[0]:
+            best = ((ep, er), np.asarray(goal, dtype=float))
+        if ep > 0.0005 or er > 0.003:
+            continue
+        try:
+            _validate_q(goal, wrist)
+            _check_path(seed, goal, wrist, stage=stage)
+        except StagedError as exc:
+            path_error = exc
+            continue
+        return np.asarray(goal, dtype=float)
+    if best is not None and (best[0][0] > 0.0005 or best[0][1] > 0.003):
+        ep, er = best[0]
+        raise StagedError(
+            "ik_unreachable",
+            f"目标位姿 IK 残差超限：位置 {ep:.4f} m，姿态 {er:.4f} rad（已尝试多组初值）",
+            pose=[round(float(v), 5) for v in target],
+        )
+    raise path_error or StagedError("ik_unreachable", f"{stage} 没有通过路径检查的 IK 解")
 
 
 def _check_path(start_q: np.ndarray, end_q: np.ndarray, wrist: safety.WristMap, *, stage: str) -> None:
@@ -744,7 +785,7 @@ def _observe_target_depth(script: Path, args: argparse.Namespace) -> dict:
     elif args.observer_auto:
         command += ["--auto"]
     else:
-        raise StagedError("invalid_arguments", "OBSERVE 需要 --u/--v、--roi 或 --observer-auto")
+        raise StagedError("invalid_arguments", "自动定位目标需要 --u/--v、--roi 或 --observer-auto")
     if args.skip_idle_check:
         command.append("--skip-idle-check")
     result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
@@ -821,65 +862,73 @@ def _build_plan(observation: dict, snapshot: dict, args: argparse.Namespace) -> 
         orientation_options.append((math.acos(cosine), float(yaw_deg), R_base_tool))
     orientation_options.sort(key=lambda item: item[0])
     seed = np.asarray(snapshot["q"], dtype=float)
-    failures: list[StagedError] = []
-    for _, yaw_deg, R_base_tool in orientation_options:
+    lower, upper = _limits()
+
+    def stage_poses(R_base_tool: np.ndarray) -> tuple[dict[str, list[float]], list[float]]:
         orientation_arm = _matrix_to_quat(Rinv @ R_base_tool)
         poses: dict[str, list[float]] = {}
         for stage, pinch_target in pinch_targets.items():
             flange_target = pinch_target - R_base_tool @ G3_PINCH_TOOL_M
             arm_target = Rinv @ (flange_target - offset)
             poses[stage] = [*map(float, arm_target), *orientation_arm]
-        expected_q: dict[str, list[float]] = {}
-        targets: dict[str, dict] = {}
-        current = seed
-        error: StagedError | None = None
-        for stage in ("HOVER", "GRASP", "RAISE", "PLACE", "RETREAT"):
-            selected = None
-            path_error = None
-            try:
-                candidates = _ik_candidates(poses[stage], current, wrist)
-            except StagedError as exc:
-                error = exc
-                break
-            for goal in candidates:
+        return poses, list(orientation_arm)
+
+    def quick_hover(poses: dict[str, list[float]]) -> bool:
+        target = np.asarray(poses["HOVER"], dtype=float)
+        target[3:] /= np.linalg.norm(target[3:])
+        try:
+            goal, ep, er = jb.ik(target, seed, lower, upper)
+            if ep > 0.0005 or er > 0.003:
+                return False
+            _validate_q(goal, wrist)
+            _check_path(seed, goal, wrist, stage="HOVER")
+            return True
+        except StagedError:
+            return False
+
+    failures: list[StagedError] = []
+    for quick_only in (True, False):
+        for _, yaw_deg, R_base_tool in orientation_options:
+            poses, orientation_arm = stage_poses(R_base_tool)
+            if quick_only and not quick_hover(poses):
+                continue
+            expected_q: dict[str, list[float]] = {}
+            targets: dict[str, dict] = {}
+            current = seed
+            successful = True
+            for stage in ("HOVER", "GRASP", "RAISE", "PLACE", "RETREAT"):
                 try:
-                    _check_path(current, goal, wrist, stage=stage)
+                    goal = _solve_stage(poses[stage], current, wrist, stage=stage)
                 except StagedError as exc:
-                    path_error = exc
-                    continue
-                selected = goal
-                break
-            if selected is None:
-                error = path_error or StagedError("ik_unreachable", f"{stage} 没有通过路径检查的 IK 解")
-                break
-            goal = selected
-            expected_q[stage] = [round(float(v), 6) for v in goal]
-            targets[stage] = {
-                "pose": [round(float(v), 6) for v in poses[stage]],
-                "expected_q": expected_q[stage],
+                    failures.append(exc)
+                    successful = False
+                    break
+                expected_q[stage] = [round(float(v), 6) for v in goal]
+                targets[stage] = {
+                    "pose": [round(float(v), 6) for v in poses[stage]],
+                    "expected_q": expected_q[stage],
+                }
+                current = goal
+            if not successful:
+                continue
+            return {
+                "task": "pick",
+                "target_position_m": [round(x, 5), round(y, 5), round(float(position[2]), 5)],
+                "top_z_m": round(float(top_z), 5),
+                "orientation_xyzw": [round(float(v), 6) for v in orientation_arm],
+                "orientation_policy": "top_down_grasp_pinch",
+                "grasp_yaw_deg": yaw_deg,
+                "place_xy_m": [round(place_x, 5), round(place_y, 5)],
+                "parameters": {
+                    "hover_height_m": args.hover_height,
+                    "grasp_z_offset_m": args.grasp_z_offset,
+                    "lift_height_m": args.lift_height,
+                    "place_clearance_m": args.place_clearance,
+                    "retreat_height_m": args.retreat_height,
+                },
+                "targets": targets,
+                "ik_checked": True,
             }
-            current = goal
-        if error is not None:
-            failures.append(error)
-            continue
-        return {
-            "task": "pick",
-            "target_position_m": [round(x, 5), round(y, 5), round(float(position[2]), 5)],
-            "top_z_m": round(float(top_z), 5),
-            "orientation_xyzw": [round(float(v), 6) for v in orientation_arm],
-            "orientation_policy": "top_down_grasp_pinch",
-            "grasp_yaw_deg": yaw_deg,
-            "place_xy_m": [round(place_x, 5), round(place_y, 5)],
-            "parameters": {
-                "hover_height_m": args.hover_height,
-                "grasp_z_offset_m": args.grasp_z_offset,
-                "lift_height_m": args.lift_height,
-                "place_clearance_m": args.place_clearance,
-                "retreat_height_m": args.retreat_height,
-            },
-            "targets": targets,
-            "ik_checked": True,
-        }
     failure = next((item for item in failures if item.code == "ik_unreachable"), failures[0])
     raise StagedError(
         failure.code,
@@ -915,7 +964,7 @@ def _new_state(args: argparse.Namespace, driver: str, panel_url: str) -> dict:
         "panel_url": panel_url,
         "coach": args.coach,
         "stages": list(STAGES),
-        "next_stage": "OBSERVE",
+        "next_stage": "HOVER",
         "history": [],
         "observation": None,
         "plan": None,
@@ -934,27 +983,20 @@ def _state_lock(path: Path):
     return fd
 
 
-def _start_observe(state: dict | None, args: argparse.Namespace, state_path: Path) -> dict:
-    driver = args.driver or (state.get("driver") if state else None) or "dry-run"
-    panel_url = args.panel_url or (state.get("panel_url") if state else None) or "http://127.0.0.1:8766"
-    if state and state.get("driver") != driver:
-        raise StagedError("driver_mismatch", "当前状态文件使用了不同 driver；请换状态文件或显式 reset")
-    if state and state.get("status") == "active" and state.get("next_stage") != "OBSERVE":
-        raise StagedError(
-            "stage_order",
-            f"当前会话下一步应为 {state.get('next_stage')}，不能重新 OBSERVE；先完成或 abort",
-        )
-    if driver == "dry-run":
+def _prepare_plan(state: dict, args: argparse.Namespace, driver: Driver) -> dict:
+    """Run depth observation and IK planning internally for a fresh HOVER."""
+    driver_name = state["driver"]
+    if driver_name == "dry-run":
         if args.observation_json:
             try:
                 observation = json.loads(Path(args.observation_json).read_text())
             except (OSError, ValueError) as exc:
                 raise StagedError("observation_invalid", f"无法读取观察 JSON：{exc}") from exc
         else:
-            observation = _dry_observation(DryRunDriver())
+            observation = _dry_observation(driver if isinstance(driver, DryRunDriver) else DryRunDriver())
         if not isinstance(observation, dict) or observation.get("ok") is not True:
             raise StagedError("observation_invalid", "干运行观察结果无效")
-    elif driver == "panel":
+    elif driver_name == "panel":
         script = Path(os.environ.get(
             "XW5800_OBSERVE_DEPTH_SCRIPT",
             Path(__file__).resolve().parents[2] / "observe-target-depth/scripts/observe_target_depth.py",
@@ -963,12 +1005,10 @@ def _start_observe(state: dict | None, args: argparse.Namespace, state_path: Pat
             raise StagedError("observer_missing", f"找不到 observe-target-depth 脚本：{script}")
         observation = _observe_target_depth(script, args)
     else:
-        raise StagedError("driver_invalid", f"未知驱动：{driver}")
-    new = _new_state(args, driver, panel_url)
-    new["observation"] = observation
-    new["history"] = [{"stage": "OBSERVE", "ok": True, "time_ns": time.time_ns()}]
-    new["next_stage"] = "PLAN"
-    return new
+        raise StagedError("driver_invalid", f"未知驱动：{driver_name}")
+    state["observation"] = observation
+    state["plan"] = _build_plan(observation, driver.snapshot(), args)
+    return state
 
 
 def _run_stage(state: dict, stage: str, driver: Driver) -> dict:
@@ -979,7 +1019,7 @@ def _run_stage(state: dict, stage: str, driver: Driver) -> dict:
     if stage not in PICK_STEPS:
         raise StagedError("stage_order", f"{stage} 不是动作阶段")
     if not state.get("plan"):
-        raise StagedError("plan_missing", "还没有 PLAN，不能执行动作阶段")
+        raise StagedError("plan_missing", "还没有内部规划结果，不能执行动作阶段")
     result = driver.run_stage(stage, state["plan"], state)
     state["history"].append({"stage": stage, "ok": True, "result": result, "time_ns": time.time_ns()})
     index = PICK_STEPS.index(stage)
@@ -1004,13 +1044,12 @@ def _self_test() -> int:
         position_tolerance=0.004, orientation_tolerance_deg=2.0,
         max_servo_steps=40, grip_min_change=0.02, panel_timeout=30.0,
     )
-    state = _start_observe(None, args, state_path)
-    state = _save_state(state_path, state) or state
     driver = DryRunDriver()
-    plan_driver = DryRunDriver()
-    state["plan"] = _build_plan(state["observation"], plan_driver.snapshot(), args)
-    state["next_stage"] = "HOVER"
+    state = _new_state(args, "dry-run", args.panel_url)
+    state = _prepare_plan(state, args, driver)
     _save_state(state_path, state)
+    assert state["next_stage"] == "HOVER" and state["observation"] and state["plan"]
+    assert "OBSERVE" not in STAGES and "PLAN" not in STAGES
     # Enforce exact stage order.
     try:
         _run_stage(state, "GRASP", driver)
@@ -1027,7 +1066,7 @@ def _self_test() -> int:
     for stage in PICK_STEPS:
         state = _run_stage(state, stage, driver)
     assert state["status"] == "completed" and state["next_stage"] is None, state
-    assert [row["stage"] for row in state["history"]] == ["OBSERVE", *PICK_STEPS]
+    assert [row["stage"] for row in state["history"]] == list(PICK_STEPS)
     assert np.max(np.abs(driver.hand - DryRunDriver.OPEN_HAND)) < 1e-9, driver.hand
     # Plan rejection: unreachable target must fail closed.
     bad_observation = json.loads(json.dumps(state["observation"]))
@@ -1039,7 +1078,7 @@ def _self_test() -> int:
         pass
     else:
         raise AssertionError("unreachable target accepted")
-    print("PASS staged-pick synthetic observe/plan/order/fail-closed and HOVER->GRASP->RAISE->PLACE")
+    print("PASS staged-pick auto-prepare/order/fail-closed and HOVER->GRASP->RAISE->PLACE")
     return 0
 
 
@@ -1110,19 +1149,14 @@ def main() -> int:
                 payload = {**state, "state_file": str(args.state), "ok": True}
             print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
-        if args.command == "observe":
-            state = _start_observe(state, args, args.state)
-            _save_state(args.state, state)
-            print(json.dumps(_summary(state, command="observe", observation=state["observation"],
-                                      state_file=str(args.state)), ensure_ascii=False, indent=2))
-            return 0
-        if state is None:
-            raise StagedError("no_session", "没有会话；先运行 observe")
-        if args.driver and args.driver != state.get("driver"):
-            raise StagedError("driver_mismatch", "driver 与当前会话不一致")
-        if args.coach and args.coach != state.get("coach"):
-            raise StagedError("coach_mismatch", "coach 与当前会话不一致")
+        if state is not None:
+            if args.driver and args.driver != state.get("driver"):
+                raise StagedError("driver_mismatch", "driver 与当前会话不一致")
+            if args.coach and args.coach != state.get("coach"):
+                raise StagedError("coach_mismatch", "coach 与当前会话不一致")
         if args.command == "abort":
+            if state is None:
+                raise StagedError("no_session", "没有会话；无需中止")
             driver = _make_driver(state, args)
             driver.release()
             state["status"] = "failed"
@@ -1132,6 +1166,8 @@ def main() -> int:
             print(json.dumps(_summary(state, command="abort", state_file=str(args.state)), ensure_ascii=False, indent=2))
             return 0
         if args.command == "auto":
+            if state is None:
+                raise StagedError("no_session", "没有会话；先运行 hover")
             try:
                 state = _run_auto(state, args)
             except StagedError:
@@ -1142,22 +1178,31 @@ def main() -> int:
                                       state_file=str(args.state)), ensure_ascii=False, indent=2))
             return 0
         stage = STAGE_COMMANDS[args.command]
-        driver = _make_driver(state, args)
-        if stage == "PLAN":
-            if state.get("status") != "active" or state.get("next_stage") != "PLAN":
-                raise StagedError("stage_order", f"当前必须执行 {state.get('next_stage')}，不能执行 PLAN")
-            snapshot = driver.snapshot()
+        fresh_hover = stage == "HOVER" and (
+            state is None or state.get("status") in ("completed", "failed")
+        )
+        if fresh_hover:
+            driver_name = args.driver or (state.get("driver") if state else None) or "dry-run"
+            panel_url = args.panel_url or (state.get("panel_url") if state else None) or "http://127.0.0.1:8766"
+            state = _new_state(args, driver_name, panel_url)
+            driver = _make_driver(state, args)
             try:
-                plan = _build_plan(state.get("observation") or {}, snapshot, args)
-            finally:
+                state = _prepare_plan(state, args, driver)
+            except StagedError:
                 driver.release()
-            state["plan"] = plan
-            state["next_stage"] = "HOVER"
-            state["history"].append({"stage": "PLAN", "ok": True, "time_ns": time.time_ns()})
-            _save_state(args.state, state)
-            print(json.dumps(_summary(state, command="plan", plan=plan, state_file=str(args.state)),
-                             ensure_ascii=False, indent=2))
-            return 0
+                raise
+        elif stage == "HOVER" and state is not None and state.get("status") == "active" \
+                and state.get("next_stage") == "HOVER" and not state.get("plan"):
+            driver = _make_driver(state, args)
+            try:
+                state = _prepare_plan(state, args, driver)
+            except StagedError:
+                driver.release()
+                raise
+        else:
+            if state is None:
+                raise StagedError("no_session", "没有会话；先运行 hover")
+            driver = _make_driver(state, args)
         try:
             state = _run_stage(state, stage, driver)
         except StagedError as exc:
