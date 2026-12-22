@@ -81,6 +81,20 @@ STAGE_COMMANDS = {stage.lower(): stage for stage in STAGES}
 WRIST_MARGIN_M = 0.0003
 MAX_JOINT_CHANGE_RAD = 0.5
 
+# Left G3 hand pinch point and approach orientation in Motion's flange tool
+# frame. xw5800_g3.urdf attaches g3_left_base_link with translation
+# (-0.0015, 0, 0) and Rz(pi); v15-hand-closure.yaml gives PINCH and B_G3 in
+# g3_left_base_link, with B_G3 +Z as the finger approach axis.
+R_TOOL_G3 = np.diag([-1.0, -1.0, 1.0])
+G3_PINCH_TOOL_M = np.array([-0.0015, 0.0, 0.0]) + R_TOOL_G3 @ np.array([0.022236556, 0.097613669, 0.139136732])
+R_TOOL_PINCH = R_TOOL_G3 @ np.array(
+    [
+        [0.0, -1.0, 0.0],
+        [0.283493429, 0.0, 0.958974179],
+        [-0.958974179, 0.0, 0.283493429],
+    ]
+)
+
 
 class StagedError(Exception):
     def __init__(self, code: str, message: str, **details: object) -> None:
@@ -534,27 +548,87 @@ class PanelHTTPDriver(Driver):
             raise StagedError("panel_command_failed", str(message or f"HTTP {status}"), action=action, step=step)
         return reply
 
+    def _command_checked(self, action: str, step: str) -> dict:
+        fallback = {"fast": "coarse", "coarse": "normal", "normal": "fine"}
+        current = step
+        while True:
+            try:
+                return self._command(action, current)
+            except StagedError as exc:
+                reject_reason = exc.code == "panel_command_failed" and any(
+                    marker in exc.message for marker in ("单步关节位移过大", "逆解残差超限")
+                )
+                if reject_reason and current in fallback:
+                    current = fallback[current]
+                    continue
+                raise
+
+    @staticmethod
+    def _orientation_error_base(target_q: np.ndarray, pose_q: np.ndarray, torso: tuple[float, float] | None) -> np.ndarray:
+        r_base_left, _ = _base_from_left_base(torso)
+        r_target = pm.quat_to_R(target_q)
+        r_current = pm.quat_to_R(pose_q)
+        r_error = r_base_left @ (r_target @ r_current.T) @ r_base_left.T
+        cosine = float(np.clip((np.trace(r_error) - 1.0) / 2.0, -1.0, 1.0))
+        angle = math.acos(cosine)
+        if angle < 1e-9:
+            return np.zeros(3)
+        axis = np.array(
+            [
+                r_error[2, 1] - r_error[1, 2],
+                r_error[0, 2] - r_error[2, 0],
+                r_error[1, 0] - r_error[0, 1],
+            ]
+        ) / (2.0 * math.sin(angle))
+        return axis * angle
+
+    def _rotate_to_orientation(self, target: np.ndarray, label: str) -> dict:
+        for _ in range(40):
+            state = self.snapshot()
+            pose = np.asarray(state["pose"], dtype=float)
+            angle = _quat_angle_rad(target[3:], pose[3:])
+            if angle <= self.orientation_tolerance:
+                return state
+            error_base = self._orientation_error_base(target[3:], pose[3:], state.get("torso"))
+            index = int(np.argmax(np.abs(error_base)))
+            axis = ("roll", "pitch", "yaw")[index]
+            sign = "+" if error_base[index] > 0 else "-"
+            angle_deg = math.degrees(angle)
+            step = (
+                "fast" if angle_deg > 15.0
+                else "coarse" if angle_deg > 6.0
+                else "normal" if angle_deg > 2.5
+                else "fine"
+            )
+            self._command_checked(axis + sign, step)
+        raise StagedError("orientation_timeout", f"{label} 在 40 个单步内未到达目标姿态")
+
     def _move_to_pose(self, target: list[float], label: str) -> dict:
         target = np.asarray(target, dtype=float)
+        self._rotate_to_orientation(target, label)
         for index in range(self.max_steps):
             state = self.snapshot()
             pose = np.asarray(state["pose"], dtype=float)
+            orientation_error = _quat_angle_rad(target[3:], pose[3:])
+            if orientation_error > self.orientation_tolerance:
+                self._rotate_to_orientation(target, label)
+                continue
             error = target[:3] - pose[:3]
             r_base_left, _ = _base_from_left_base(state.get("torso"))
             error_base = r_base_left @ error
-            orientation_error = _quat_angle_rad(target[3:], pose[3:])
-            if orientation_error > self.orientation_tolerance:
-                raise StagedError(
-                    "orientation_not_kept",
-                    f"{label} 期间姿态偏移 {np.rad2deg(orientation_error):.2f}°，停止阶段",
-                )
             if float(np.max(np.abs(error_base))) <= self.position_tolerance:
                 return state
             axis_index = int(np.argmax(np.abs(error_base)))
             axis = ("x", "y", "z")[axis_index]
             sign = "+" if error_base[axis_index] > 0 else "-"
-            step = "normal" if abs(float(error_base[axis_index])) > 0.012 else "fine"
-            self._command(axis + sign, step)
+            distance = abs(float(error_base[axis_index]))
+            step = (
+                "fast" if distance > 0.06
+                else "coarse" if distance > 0.025
+                else "normal" if distance > 0.012
+                else "fine"
+            )
+            self._command_checked(axis + sign, step)
         raise StagedError("servo_timeout", f"{label} 在 {self.max_steps} 个单步内未到达目标位置")
 
     def _set_hand(self, mode: str, *, require_change: bool) -> None:
@@ -719,66 +793,99 @@ def _build_plan(observation: dict, snapshot: dict, args: argparse.Namespace) -> 
         raise StagedError("invalid_arguments", "--place-clearance 需在 0.03–0.25 m")
     if not (0.02 <= args.retreat_height <= 0.2):
         raise StagedError("invalid_arguments", "--retreat-height 需在 0.02–0.2 m")
-    orientation = list(map(float, snapshot["pose"][3:]))
-    orientation = [v / float(np.linalg.norm(orientation)) for v in orientation]
     T = _base_from_left_base(snapshot.get("torso"))
     R, offset = T
     Rinv = R.T
-    def arm_xyz(x: float, y: float, z: float) -> list[float]:
-        return list(Rinv @ (np.array([x, y, z], dtype=float) - offset))
-    pos_hover = arm_xyz(x, y, float(top_z) + args.hover_height)
-    pos_grasp = arm_xyz(x, y, float(top_z) + args.grasp_z_offset)
-    pos_raise = arm_xyz(x, y, float(top_z) + args.lift_height)
-    pos_place = arm_xyz(place_x, place_y, float(top_z) + args.place_clearance)
-    pos_retreat = arm_xyz(place_x, place_y, float(top_z) + args.place_clearance + args.retreat_height)
-    poses = {
-        "HOVER": [*pos_hover, *orientation],
-        "GRASP": [*pos_grasp, *orientation],
-        "RAISE": [*pos_raise, *orientation],
-        "PLACE": [*pos_place, *orientation],
-        "RETREAT": [*pos_retreat, *orientation],
+    pinch_targets = {
+        "HOVER": np.array([x, y, float(top_z) + args.hover_height]),
+        "GRASP": np.array([x, y, float(top_z) + args.grasp_z_offset]),
+        "RAISE": np.array([x, y, float(top_z) + args.lift_height]),
+        "PLACE": np.array([place_x, place_y, float(top_z) + args.place_clearance]),
+        "RETREAT": np.array([place_x, place_y, float(top_z) + args.place_clearance + args.retreat_height]),
     }
+    orientation_current = np.asarray(snapshot["pose"][3:], dtype=float)
+    orientation_current = orientation_current / np.float64(np.linalg.norm(orientation_current))
+    R_current_base = R @ pm.quat_to_R(orientation_current)
+    orientation_options: list[tuple[float, float, np.ndarray]] = []
+    for yaw_deg in range(0, 360, 15):
+        yaw = math.radians(yaw_deg)
+        R_pinch = np.array(
+            [
+                [math.cos(yaw), math.sin(yaw), 0.0],
+                [math.sin(yaw), -math.cos(yaw), 0.0],
+                [0.0, 0.0, -1.0],
+            ]
+        )
+        R_base_tool = R_pinch @ R_TOOL_PINCH.T
+        cosine = float(np.clip((np.trace(R_current_base.T @ R_base_tool) - 1.0) / 2.0, -1.0, 1.0))
+        orientation_options.append((math.acos(cosine), float(yaw_deg), R_base_tool))
+    orientation_options.sort(key=lambda item: item[0])
     seed = np.asarray(snapshot["q"], dtype=float)
-    expected_q: dict[str, list[float]] = {}
-    targets: dict[str, dict] = {}
-    current = seed
-    for stage in ("HOVER", "GRASP", "RAISE", "PLACE", "RETREAT"):
-        selected = None
-        path_error = None
-        for goal in _ik_candidates(poses[stage], current, wrist):
+    failures: list[StagedError] = []
+    for _, yaw_deg, R_base_tool in orientation_options:
+        orientation_arm = _matrix_to_quat(Rinv @ R_base_tool)
+        poses: dict[str, list[float]] = {}
+        for stage, pinch_target in pinch_targets.items():
+            flange_target = pinch_target - R_base_tool @ G3_PINCH_TOOL_M
+            arm_target = Rinv @ (flange_target - offset)
+            poses[stage] = [*map(float, arm_target), *orientation_arm]
+        expected_q: dict[str, list[float]] = {}
+        targets: dict[str, dict] = {}
+        current = seed
+        error: StagedError | None = None
+        for stage in ("HOVER", "GRASP", "RAISE", "PLACE", "RETREAT"):
+            selected = None
+            path_error = None
             try:
-                _check_path(current, goal, wrist, stage=stage)
+                candidates = _ik_candidates(poses[stage], current, wrist)
             except StagedError as exc:
-                path_error = exc
-                continue
-            selected = goal
-            break
-        if selected is None:
-            raise path_error or StagedError("ik_unreachable", f"{stage} 没有通过路径检查的 IK 解")
-        goal = selected
-        expected_q[stage] = [round(float(v), 6) for v in goal]
-        targets[stage] = {
-            "pose": [round(float(v), 6) for v in poses[stage]],
-            "expected_q": expected_q[stage],
+                error = exc
+                break
+            for goal in candidates:
+                try:
+                    _check_path(current, goal, wrist, stage=stage)
+                except StagedError as exc:
+                    path_error = exc
+                    continue
+                selected = goal
+                break
+            if selected is None:
+                error = path_error or StagedError("ik_unreachable", f"{stage} 没有通过路径检查的 IK 解")
+                break
+            goal = selected
+            expected_q[stage] = [round(float(v), 6) for v in goal]
+            targets[stage] = {
+                "pose": [round(float(v), 6) for v in poses[stage]],
+                "expected_q": expected_q[stage],
+            }
+            current = goal
+        if error is not None:
+            failures.append(error)
+            continue
+        return {
+            "task": "pick",
+            "target_position_m": [round(x, 5), round(y, 5), round(float(position[2]), 5)],
+            "top_z_m": round(float(top_z), 5),
+            "orientation_xyzw": [round(float(v), 6) for v in orientation_arm],
+            "orientation_policy": "top_down_grasp_pinch",
+            "grasp_yaw_deg": yaw_deg,
+            "place_xy_m": [round(place_x, 5), round(place_y, 5)],
+            "parameters": {
+                "hover_height_m": args.hover_height,
+                "grasp_z_offset_m": args.grasp_z_offset,
+                "lift_height_m": args.lift_height,
+                "place_clearance_m": args.place_clearance,
+                "retreat_height_m": args.retreat_height,
+            },
+            "targets": targets,
+            "ik_checked": True,
         }
-        current = goal
-    return {
-        "task": "pick",
-        "target_position_m": [round(x, 5), round(y, 5), round(float(position[2]), 5)],
-        "top_z_m": round(float(top_z), 5),
-        "orientation_xyzw": [round(v, 6) for v in orientation],
-        "place_xy_m": [round(place_x, 5), round(place_y, 5)],
-        "parameters": {
-            "hover_height_m": args.hover_height,
-            "grasp_z_offset_m": args.grasp_z_offset,
-            "lift_height_m": args.lift_height,
-            "place_clearance_m": args.place_clearance,
-            "retreat_height_m": args.retreat_height,
-        },
-        "targets": targets,
-        "ik_checked": True,
-        "orientation_policy": "keep_current_tool_orientation",
-    }
+    failure = next((item for item in failures if item.code == "ik_unreachable"), failures[0])
+    raise StagedError(
+        failure.code,
+        f"{failure.message}（已尝试 {len(orientation_options)} 组垂直抓取偏航）",
+        **failure.details,
+    )
 
 
 def _make_driver(state: dict, args: argparse.Namespace) -> Driver:
